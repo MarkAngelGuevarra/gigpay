@@ -49,6 +49,22 @@ Other things a reviewer should know (checked on Horizon, Nov 14, 2026):
 
 The app now asks for confirmation before a second lock for the same freelancer and amount (commit `0b7cc18`, Nov 14, 2026).
 
+### Note on the Baliuag University session and Demo Day tests (added December 1, 2026)
+
+**Team tests, not users (Nov 19, 2026).** Escrows **#76**, **#77** and **#78** were made by the founder's own test accounts around Demo Day (Nov 19, 2:57 PM, 7:52 PM and 10:03 PM PH time). Their six wallets are now in the team list, so these escrows are no longer counted as outside activity.
+
+**Baliuag University testing session (Nov 20, 2026, 10:45 AM – 1:05 PM PH time).** The founder joined classes arranged with the CITE Dean, demoed GigPay and onboarded students on lab computers and on their own phones. A paper attendance sheet signed by the attending faculty is kept by the department (names are not published here). Outside wallets funded escrows **#79–#178**: 100 escrows between 49 wallets in 28 client–freelancer pairs, and 95 of them were released. Checked on Horizon on Dec 1, 2026:
+
+- **Funding:** all 49 wallets were created and funded by the public Testnet Friendbot, 48 of them on Nov 20 and one on Nov 18. None was funded by a team wallet, the GigPay funding pool or another outside wallet.
+- **No team tool submitted these escrows.** The founder's AI coding-tool logs show no transaction, script or browser automation on Nov 20.
+- **Practice repeats in one session.** Four pairs made 67 of the 100 escrows (20, 19, 15 and 13 each), each within about 15–20 minutes, usually 40–75 seconds apart. They are real transactions, so the tables below include them, but they are practice runs during one session, not people coming back later. **"Wallets in 2+ escrows" therefore does not show repeat use, and we make no repeat-use claim.**
+- **Not released:** #97, #99, #103, #106 and #107.
+- **Amounts** go up to 5,000 XLM because practice wallets start with 10,000 free Testnet XLM. We do not use XLM volume as a metric.
+- **Cross-checks (Dec 1, 2026):** all 338 funding and release transactions in the table below were looked up on Horizon. Every one succeeded, was signed by the listed client wallet and called this contract's `fund_task` or `approve_task`. Escrows #41–#178 match the GigPay database exactly (wallets, amounts and transaction hashes).
+- **People:** 18 Baliuag University students who received the founder's thank-you email that day have GigPay accounts created on Nov 20, and 17 of them took part in these escrows. In total, 46 accounts and 49 wallets took part. Website analytics counted 26 visitors during the session (11 Windows, 9 Android, 4 iOS, 2 Mac), which undercounts people who share one network and browser type.
+- **Shared lab computers.** Lab PCs share one network and the same browser, so device data cannot tell students apart there. In 3 pairs, both sides signed in from the same network and browser type.
+- **Counts are wallets, not verified people.** One person can hold more than one account or wallet, so 49 wallets is not a head count.
+
 ## On-chain activity (outside wallets)
 
 <!-- BEGIN GENERATED ACTIVITY (scripts/index_escrows.mjs) -->
@@ -176,8 +192,9 @@ _Generated 2026-11-17 01:53 UTC from Stellar Testnet. 75 escrows. Every funding 
 | Sign-ups who created at least one task | **7** | Supabase `tasks` |
 | Recorded tester sessions and demos (Oct 16–17, 2026) | **5** | Loom |
 | Outside wallets in escrows on-chain (Nov 17, 2026) | **42** (41 exist on-chain); **24** escrows funded (**21** without the 3 duplicate locks #52, #53, #66), **19** released | Generated tables above |
+| Outside wallets in escrows on-chain (Dec 1, 2026) | **91**; **124** escrows funded, **114** released (includes the BCC duplicates and the Nov 20 practice repeats; see the notes above) | Generated tables above |
 
-The form, sign-up and session rows above are from Oct 12 – Nov 5, 2026, before the BCC 2026 event. Most on-chain activity came from students at BCC on Nov 12–13, 2026, using practice wallets on their own phones (see the note on duplicate locks above).
+The form, sign-up and session rows above are from Oct 12 – Nov 5, 2026, before the BCC 2026 event. Most on-chain activity came from students at BCC on Nov 12–13, 2026, and at the Baliuag University session on Nov 20, 2026, using practice wallets (see the notes above).
 
 ## Sprint 1 deliverables (merged pull requests)
 

@@ -46,6 +46,14 @@ const TEAM = {
   GBZQSBHIP5ZTG4VIJ4JY7ZMTW5NAD47BKB5ZE7OQ3OY5KHKF7OAWV6ET: 'team walkthrough video (client)',
   GC7XXZPGWFV7QRTMZBYIPNAOWXMNSWOUU3HGBSLXEX4H4XZKPXIAVKGN: 'team walkthrough video (freelancer)',
   GD55LPUACPGRZPR6ASWGH4SSAEDK2UUKGQEMHZ22CG3SQID2BOIBD7RT: 'team walkthrough video part 2 (client)',
+  // Founder's test accounts around Demo Day (escrows #76-#77, Nov 19, 2026): team testing, not users.
+  GCADOMJ25FW6YA5QULOUKH6HBJPSN25QIUDHEA6JO4OVS4AQZRIXX7XV: 'team Demo Day test (client)',
+  GCQ7FJSMNWI3IFM7CJHTD2W6CIOAZ5TWUQJ7KQPLUEJ7E2BSX3YX7G5I: 'team Demo Day test (freelancer)',
+  GCPZFB5V3CDWQQ3CG42FYUKTFUCABZN55HORDQ6JXYRJKTFXZKCSEVUS: 'team Demo Day test (client, 2nd wallet)',
+  GCH55YFPYVU5AP2QOD745DYNB6DEHIETGZ6KBCK23PSULW3VCHTGDXX4: 'team Demo Day test (freelancer, 2nd wallet)',
+  // Founder's evening test after Demo Day (escrow #78, Nov 19, 2026): team testing, not users.
+  GAULCTEAA3ZI6ZLGSR7D6LSFNUEUI2OTXYIYI7OOBAJSIQPDC4FRSGZQ: 'team evening test (client)',
+  GBFFD56DWEJMDS47PVWQR5ZH7OD2RG7NRKSCPZPNHHZEFAOH4ARIVILW: 'team evening test (freelancer)',
   // Testnet funding pool (fund-practice-wallet Edge Function). It only creates practice wallets.
   GAG74N2WUFBRSUP5JXQGGNZYO7VH73C72CZ3JTNEJDPICLWM7MNODYPZ: 'team Testnet funding pool'
 };
