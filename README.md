@@ -110,11 +110,25 @@ Standalone suites (all run offline by default via `node <file>`; pass `--live` t
 
 ## 🔗 Deployed Smart Contract (Stellar Testnet)
 
+### ✅ Active contract (the only one GigPay uses)
+
+* **Status:** ACTIVE. gigpay.tech and every escrow counted in [EVIDENCE_TABLE.md](EVIDENCE_TABLE.md) use this contract.
 * **Contract ID:** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
 * **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 * **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
 * **Deployer Account:** `GBUGBTYQ2U6MRYE3JN4Q4S2NVT2CBJNTMHOV2IWDIZ7HRFBLFI6UYG4E`
 * **Stellar-Expert Explorer Link:** [Verify on Stellar Expert (Testnet)](https://stellar.expert/explorer/testnet/contract/CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3)
+* **Deployment record:** [deployments/testnet.json](deployments/testnet.json)
+
+### ⚠️ Deprecated contracts (no longer in use)
+
+These contracts are **not used by GigPay** and receive no new escrows. They are listed only because they appear in this repository's history. Do not count them as GigPay activity.
+
+| Contract ID | Deployed (UTC) | What it was | Status |
+| --- | --- | --- | --- |
+| [`CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH`](https://stellar.expert/explorer/testnet/contract/CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH) | Jul 4, 2026 | July 2026 hackathon prototype | **DEPRECATED.** The app switched to the active contract above on Sep 20, 2026, and this repository stopped listing the old one on Sep 24, 2026. Stellar Expert shows 0 invocations (checked Dec 1, 2026). Seven test rows from Jul 17–18, 2026 in GigPay's database still name it; none has an on-chain transaction and none is counted. |
+
+Other contract addresses in this repository appear only in tests (`CAAAAAAA…` addresses, `contracts/gigpay_escrow/test_snapshots/` and `src/__tests__/`). They are test values and do not exist on Stellar Testnet.
 
 ---
 
