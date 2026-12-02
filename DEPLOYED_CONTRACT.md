@@ -4,6 +4,7 @@ Where the **GigPay Soroban escrow contract** is deployed on Stellar Testnet (not
 
 ## 📍 Live Deployment Verification
 - **Contract Address (ID):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
+- **Status:** active. This is GigPay's only active contract; the app and every GigPay number use it. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
 - **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 - **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
 - **Deployer Account:** `GBUGBTYQ2U6MRYE3JN4Q4S2NVT2CBJNTMHOV2IWDIZ7HRFBLFI6UYG4E`
@@ -20,4 +21,13 @@ Where the **GigPay Soroban escrow contract** is deployed on Stellar Testnet (not
 
 ## Contract lifetime and capacity
 - **Storage lifetime (TTL):** the contract's instance and Wasm code were extended on Nov 5, 2026 to the network maximum (~180 days, until about **May 4, 2027**), [tx b408effa…](https://stellar.expert/explorer/testnet/tx/b408effa5a8a02e99a810a95f6b2311039ba740343e8fa96cb9b8dfc8d71bc7f). Check or renew with `node scripts/extend_contract_ttl.mjs` (dry run by default; `--submit` to extend).
-- **Capacity:** all escrows live in one instance-storage entry (14,676 bytes for 46 escrows on Nov 6, 2026; the network limit is 65,536 bytes), leaving room for roughly 205 escrows in total. With 75 escrows on Nov 17, 2026, that is roughly 130 more.
+- **Capacity:** all escrows live in one instance-storage entry (14,676 bytes for 46 escrows on Nov 6, 2026; the network limit is 65,536 bytes), leaving room for roughly 205 escrows in total. With 178 escrows on Dec 1, 2026 (no new escrows since Nov 20, 2026), that is roughly 25 more. The planned GigPay Escrow v2 ([docs/CONTRACT_V2_SPEC.md](docs/CONTRACT_V2_SPEC.md), not implemented yet) gives each escrow its own storage, which removes this limit.
+
+## Deprecated contracts
+These are no longer used by the app and are not counted in any GigPay number.
+
+| Contract | Network | Status | Notes |
+|---|---|---|---|
+| [`CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH`](https://stellar.expert/explorer/testnet/contract/CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH) | Stellar Testnet | Deprecated | July 2026 hackathon prototype. The app switched to `CAUU2O5Z…7RD3` on Sep 20, 2026. Stellar Expert shows no calls to it (checked Dec 1, 2026). |
+
+When GigPay Escrow v2 is deployed, its address will be added here and in the README, and v1 (`CAUU2O5Z…7RD3`) will be marked as kept for existing escrows only.
