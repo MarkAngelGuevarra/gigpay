@@ -47,6 +47,7 @@ Contract v2 separates constant-size global configuration from unbounded per-escr
 | :--- | :--- | :--- | :--- | :--- |
 | `instance()` | `DataKey::Config` | `ContractConfig` | Under 2 KB (`allowed_tokens` capped at 16 entries) | Contract version, optional non-custodial config admin and pending admin, pause flag for new escrows, minimum escrow amount, allowlisted token addresses |
 | `instance()` | `DataKey::TaskCounter` | `u64` | 8 bytes | Monotonic escrow ID counter (`checked_add(1)`, capped at `MAX_TASK_ID`) |
+| `instance()` | `DataKey::TotalLocked(Address)` | `i128` | 16 bytes per allowlisted token (max 16) | On-chain solvency tracker (`token.balance(contract) >= TotalLocked(token)`) |
 | `persistent()` | `DataKey::Task(u64)` | `Task` | ~850 to 1,300 bytes (`ScMap` keyed by field symbols plus optional proposal and hashes) | Independent ledger entry per escrow |
 
 Because `instance()` never stores per-escrow records and `allowed_tokens` is capped at `MAX_ALLOWED_TOKENS = 16`, instance storage stays below 2 KB regardless of escrow volume. Each escrow occupies its own `persistent()` ledger entry far below the 65,536-byte per-entry limit, eliminating the v1 ~205-escrow ceiling.
@@ -136,6 +137,7 @@ pub const DISPUTE_ESCALATION_DELAY_SECS: u64 = 259_200;  // 72 hours before opt-
 pub enum DataKey {
     Config,
     TaskCounter,
+    TotalLocked(Address),
     Task(u64),
 }
 
@@ -265,8 +267,11 @@ pub enum EscrowError {
     ArbitrationNotEnabled = 29,
     EscalationDelayNotElapsed = 30,
     NothingToClaim = 31,
+    EmptyHash = 32,
 }
 ```
+
+Production contract modules enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]` (no `.unwrap()` panics in contract execution paths) and reject all-zero `BytesN<32>` (`[0u8; 32]`) hashes with `EscrowError::EmptyHash`.
 
 All `Task` fields total 28 entries (within the 40-field `#[contracttype]` limit in `soroban-sdk-macros` 22.0.11) and all field names stay at or below 24 characters (within the 30-character symbol limit).
 
@@ -325,7 +330,7 @@ Every entrypoint executes state and membership validation before or alongside `r
 
 #### `submit_work(env: Env, task_id: u64, proof_hash: BytesN<32>) -> Result<(), EscrowError>`
 - Authorization: `task.freelancer.require_auth()`.
-- Checks: task exists (`TaskNotFound`); if `status == Disputed` returns `TaskDisputed`; requires `status == Accepted || status == Submitted` (`InvalidState`); when `status == Accepted` requires `now <= task.delivery_deadline` (`DeadlineExpired`); when `status == Submitted` requires `now <= task.review_deadline.unwrap()` (`DeadlineExpired`) and `task.revision_count < MAX_PROOF_REVISIONS` (`MaxRevisionsReached`), allowing post-dispute deliverable revisions even if `delivery_deadline` elapsed during review while bounding revisions to 5.
+- Checks: task exists (`TaskNotFound`); if `status == Disputed` returns `TaskDisputed`; requires `status == Accepted || status == Submitted` (`InvalidState`); rejects all-zero `proof_hash` (`EmptyHash`); when `status == Accepted` requires `now <= task.delivery_deadline` (`DeadlineExpired`); when `status == Submitted` requires `now <= task.review_deadline` (`DeadlineExpired`) and `task.revision_count < MAX_PROOF_REVISIONS` (`MaxRevisionsReached`), capping total submissions at 5 (1 initial submission + up to 4 revisions) while allowing post-dispute deliverable revisions even if `delivery_deadline` elapsed during review.
 - Effects: increments `revision_count` (`checked_add(1)`), sets `proof_hash = Some(proof_hash)`, `submitted_at = Some(now)`, `review_deadline = Some(now.saturating_add(task.review_window_secs))`, `status = Submitted`, persists, extends instance and active task TTLs (`threshold = required_ttl`), emits `submitted`.
 
 #### `approve_task(env: Env, task_id: u64, expected_proof_hash: Option<BytesN<32>>) -> Result<(), EscrowError>`
@@ -595,7 +600,7 @@ Soroban RPC `getEvents` retains only a bounded rolling ledger window (typically 
 | Browser practice wallet (`localStorage` / `sessionStorage` keypair) | Allowed via confirmation modal | Allowed via confirmation modal and key export | Hard-blocked at build time and runtime; `isEphemeralSignerAllowed` checks both `NETWORK` and `STELLAR_NETWORK_PASSPHRASE !== Networks.PUBLIC` and fails closed |
 | Varial (formerly Freighter) / Stellar Wallets Kit (`G...`) | Supported | Supported | Supported (primary signing path) |
 | Passkey / WebAuthn Soroban Smart Wallet (`C...`) | Contract/DB/indexer compatible; active signing deferred to Relayer spec | Contract/DB/indexer compatible; active signing deferred to Relayer spec | Recommended extensionless path once separate Fee-Sponsoring Relayer and SEP-45 spec is built and audited |
-| `fund-practice-wallet` pool Edge Function | Allowed (local Quickstart only) | Allowed (hardened per Section 6.4) | Removed and never deployed |
+| `fund-practice-wallet` pool Edge Function | Removed (`0` server keys per Sprint 2 SOW D2) | Removed (`0` server keys per Sprint 2 SOW D2; Testnet uses Varial / Wallets Kit + public Friendbot guidance) | Removed and never deployed |
 
 Note on `C...` smart-wallet architecture: on Stellar, a `C...` contract address cannot serve as an outer transaction `sourceAccount` or pay native XLM transaction fees directly. Contract v2, Supabase schemas, balance readers, explorer links, and event indexers support `C...` addresses from day one so `C...` contracts can receive escrowed payouts and index cleanly, while active user-initiated `C...` signing (requiring a fee-sponsoring relayer, channel accounts, per-user gas quotas, smart-wallet deployment funding, and `SorobanAuthorizationEntry` assembly) is explicitly deferred to a dedicated Relayer specification prior to Mainnet.
 
@@ -657,7 +662,7 @@ All changes ship as forward-only migrations in `supabase/migrations/` synchroniz
 - `public.wallet_challenges(id uuid default gen_random_uuid() primary key, user_id uuid not null references auth.users(id) on delete cascade, wallet_address text not null check (wallet_address ~ '^[GC][A-Z2-7]{55}$'), nonce text not null unique, expires_at timestamptz not null, consumed_at timestamptz, created_at timestamptz not null default now())` with RLS enabled and `REVOKE ALL FROM anon, authenticated` (`service_role` only).
 - `public.escrow_events(id bigserial primary key, contract_id text not null check (contract_id ~ '^C[A-Z2-7]{55}$'), contract_version smallint not null check (contract_version in (1, 2)), on_chain_task_id bigint check (on_chain_task_id is null or on_chain_task_id >= 1), rpc_event_id text not null, event_type text not null, ledger_seq bigint not null, tx_hash text not null check (tx_hash ~ '^[0-9a-f]{64}$'), payload jsonb not null, ledger_closed_at timestamptz not null, unique (contract_id, rpc_event_id))` with `ENABLE ROW LEVEL SECURITY` and `REVOKE ALL ON public.escrow_events FROM anon, authenticated` (`service_role` writes only; contract-level config events `tokens`, `paused`, and `admin` store `on_chain_task_id = NULL`; public reads flow strictly through the paginated RPC in Section 6.3).
 - `public.indexer_cursors(contract_id text primary key check (contract_id ~ '^C[A-Z2-7]{55}$'), last_ledger_seq bigint not null, last_paging_token text, lease_owner uuid, lease_expires_at timestamptz, updated_at timestamptz not null default now())` with RLS enabled and `REVOKE ALL FROM anon, authenticated`.
-- `public.pool_channels(address text primary key check (address ~ '^G[A-Z2-7]{55}$'), vault_secret_name text not null, locked_until timestamptz)` (Testnet only; omitted from Mainnet deployments) with RLS enabled and `REVOKE ALL FROM anon, authenticated`.
+- *(Removed in Sprint 2 SOW D2)* `public.pool_channels` and `gigpay_testnet_pool_secret` are deleted under the zero-server-keys policy.
 
 #### Database Write Authority and Trigger Hardening (`enforce_task_insert`, `enforce_task_update`, `enforce_profile_update`)
 1. Replace `if uid is null then return new;` across all three triggers with an unforgeable PostgreSQL role check compatible with PostgREST v9+ (`SET LOCAL ROLE service_role`): `if current_user in ('service_role', 'postgres', 'supabase_admin') then return new; end if; if uid is null then raise exception 'GigPay: authentication required' using errcode = '42501'; end if;`.
@@ -678,15 +683,10 @@ Currently, `supabase_schema.sql` defines two permissive `SELECT` policies on `pu
 2. Drop `"Public profiles are viewable by everyone."` on `public.profiles` and replace it with `for select to authenticated using (auth.uid() = id)`. Counterparty display handles (if shown on active task cards) come exclusively from a scoped `SECURITY DEFINER` RPC (`set search_path = ''`) that verifies the caller shares a task row with the target user.
 3. Serve `VerificationLedgerModal` from a paginated `SECURITY DEFINER` RPC `public.get_public_verification_ledger(p_limit int default 100, p_offset int default 0)` (`set search_path = ''`, clamping `p_limit` to `[1, 200]` and `p_offset = greatest(coalesce(p_offset, 0), 0)`, granted `EXECUTE` to `anon` and `authenticated`) rather than a `SECURITY INVOKER` view (which would return zero rows to `anon` once `public.tasks` is restricted). The RPC returns only confirmed on-chain verifiable fields (`contract_id`, `contract_version`, `on_chain_task_id`, `client_wallet`, `freelancer_wallet`, `token_address`, `amount`, `status`, `tx_hash`, `release_tx_hash`, `settlement_tx_hash`, `dispute_reason_hash`, `ruling_hash`, `disputed_at`, `dispute_resolved_at`, `created_at`). It excludes `title`, `submission_notes`, `github_pr_url`, `doc_url`, `loom_url`, `dispute_reason` free text, `Confirming`/`Failed` drafts, and all profile columns. Note that `VerificationLedgerModal.jsx` and [docs/DISPUTE_RESOLUTION.md](DISPUTE_RESOLUTION.md) must be updated accordingly so the public ledger renders dispute timestamps, role label, and `dispute_reason_hash` instead of raw `dispute_reason` prose.
 
-### 6.4 `fund-practice-wallet` Edge Function Hardening
+### 6.4 Zero Server Keys & `fund-practice-wallet` Removal (Reconciled with Sprint 2 SOW D2)
 
-- Mainnet prohibition: never deploy `fund-practice-wallet` or configure `gigpay_testnet_pool_secret` in any Mainnet Supabase project.
-- Fix timeout claim-release drain (`supabase/functions/fund-practice-wallet/handler.ts:188-193`): compute `localTxHash` before submitting `createAccount` to Horizon. If Horizon returns a timeout or non-2xx response, query Horizon `/transactions/{localTxHash}` before ever calling `admin.releaseClaim(user.id)`. Never release a claim if `localTxHash` succeeded or remains indeterminate (only release on a verified Horizon rejection where the account was not funded by `localTxHash`).
-- Anti-drain gates: require Supabase Auth email confirmation (`user.email_confirmed_at != null`) AND a user-bound signed ownership proof over `address` AND per-IP rate limiting plus a daily pool XLM spend ceiling.
-- Dynamic fees: replace hardcoded `fee: "1000"` in `index.ts` with a live Horizon `/fee_stats` lookup capped at `100_000` stroops.
-- CORS allowlist: replace `"Access-Control-Allow-Origin": "*"` in `handler.ts` by checking the request `Origin` header against an explicit allowlist (`https://gigpay.tech`, `https://www.gigpay.tech`, plus `http://localhost:*` / `http://127.0.0.1:*` when `STELLAR_NETWORK` is `LOCAL` or `STANDALONE`), echoing the matched origin with `Vary: Origin`.
-- Network allowlist: replace the 3-host `BLOCKED_MAINNET_HOSTS` denylist with an explicit Testnet/Local host allowlist and verify Horizon `/`'s `network_passphrase` matches Testnet or Standalone before signing.
-- Concurrency without sequence collisions: replace the single shared pool sequence account with Stellar channel accounts (5 to 10 low-balance channel accounts acting as transaction `sourceAccount`s, with the funded pool account as the `createAccount` operation source, both signing inside the Edge Function) leased via a short-transaction PostgreSQL lease table (`UPDATE public.pool_channels ... FOR UPDATE SKIP LOCKED`) so no database transaction is held open across external Horizon HTTP calls.
+- **Full removal (`0` server keys):** Per approved Sprint 2 SOW Deliverable 2 (`D2`), `supabase/functions/fund-practice-wallet/`, `public.gigpay_testnet_pool_secret()`, `public.practice_wallet_fundings`, and `gigpay_testnet_pool_secret` in Supabase Vault are completely removed. No server-side Stellar signing keys exist in any environment.
+- **Testnet onboarding & Mainnet boundary:** Primary Testnet and Mainnet signing uses **Varial Wallet** (formerly Freighter) and `@creit.tech/stellar-wallets-kit` (`xBull`, `Albedo`). Any Testnet-only practice wallet fallback is strictly client-side, gated by `SigningConfirmationModal` and `isEphemeralSignerAllowed()`, and funded only via public Testnet Friendbot (`https://friendbot.stellar.org` / Stellar Lab) with shared-Wi-Fi retry guidance.
 
 ---
 
