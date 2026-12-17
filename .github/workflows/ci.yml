@@ -79,3 +79,29 @@ jobs:
 
       - name: Contract unit tests
         run: cargo test --locked
+
+  contract-v2:
+    name: Soroban contract v2 (Rust stable)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts/gigpay_escrow_v2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: contracts/gigpay_escrow_v2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy lints
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Contract v2 unit tests
+        run: cargo test --locked
