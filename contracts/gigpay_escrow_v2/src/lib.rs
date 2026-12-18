@@ -14,9 +14,9 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
 
 use crate::errors::EscrowError;
 use crate::events::{
-    PayoutClaimedEvent, SettlementProposedEvent, TaskAcceptedEvent, TaskDisputedEvent,
-    TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent, TaskResolvedEvent, TaskSettledEvent,
-    TaskSubmittedEvent,
+    AdminConfigEvent, PauseConfigEvent, PayoutClaimedEvent, SettlementProposedEvent,
+    TaskAcceptedEvent, TaskDisputedEvent, TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent,
+    TaskResolvedEvent, TaskSettledEvent, TaskSubmittedEvent, TokenConfigEvent,
 };
 use crate::storage::{
     extend_instance_clamped, required_active_task_ttl, touch_active_task_ttl,
@@ -775,6 +775,131 @@ impl GigPayEscrowV2 {
 
     pub fn get_task(env: Env, task_id: u64) -> Result<Task, EscrowError> {
         storage::get_task(&env, task_id)
+    }
+
+    pub fn set_token_allowed(env: Env, token: Address, allowed: bool) -> Result<(), EscrowError> {
+        let mut config = storage::get_config(&env)?;
+        let admin = config.admin.clone().ok_or(EscrowError::Unauthorized)?;
+        if token == env.current_contract_address() {
+            return Err(EscrowError::InvalidToken);
+        }
+
+        admin.require_auth();
+
+        if allowed {
+            if !config.allowed_tokens.contains(&token) {
+                if config.allowed_tokens.len() >= MAX_ALLOWED_TOKENS {
+                    return Err(EscrowError::TokenAllowlistFull);
+                }
+                config.allowed_tokens.push_back(token.clone());
+                storage::set_config(&env, &config);
+            }
+        } else if let Some(idx) = config.allowed_tokens.first_index_of(&token) {
+            if config.allowed_tokens.len() <= 1 {
+                return Err(EscrowError::EmptyAllowlist);
+            }
+            config.allowed_tokens.remove(idx);
+            storage::set_config(&env, &config);
+        }
+
+        extend_instance_clamped(&env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+        events::publish_token_config(
+            &env,
+            &token,
+            TokenConfigEvent {
+                token: token.clone(),
+                allowed,
+                updated_by: admin,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn set_funding_paused(env: Env, paused: bool) -> Result<(), EscrowError> {
+        let mut config = storage::get_config(&env)?;
+        let admin = config.admin.clone().ok_or(EscrowError::Unauthorized)?;
+        admin.require_auth();
+
+        config.funding_paused = paused;
+        storage::set_config(&env, &config);
+        extend_instance_clamped(&env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+
+        events::publish_pause_config(
+            &env,
+            PauseConfigEvent {
+                paused,
+                updated_by: admin,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), EscrowError> {
+        let mut config = storage::get_config(&env)?;
+        let admin = config.admin.clone().ok_or(EscrowError::Unauthorized)?;
+        if new_admin == env.current_contract_address() {
+            return Err(EscrowError::InvalidAdmin);
+        }
+        admin.require_auth();
+
+        config.pending_admin = Some(new_admin.clone());
+        storage::set_config(&env, &config);
+        extend_instance_clamped(&env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+
+        events::publish_admin_config(
+            &env,
+            AdminConfigEvent {
+                admin: config.admin,
+                pending_admin: config.pending_admin,
+                updated_by: admin,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn accept_admin(env: Env) -> Result<(), EscrowError> {
+        let mut config = storage::get_config(&env)?;
+        let pending = config
+            .pending_admin
+            .clone()
+            .ok_or(EscrowError::PendingAdminMissing)?;
+        pending.require_auth();
+
+        config.admin = Some(pending.clone());
+        config.pending_admin = None;
+        storage::set_config(&env, &config);
+        extend_instance_clamped(&env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+
+        events::publish_admin_config(
+            &env,
+            AdminConfigEvent {
+                admin: config.admin,
+                pending_admin: None,
+                updated_by: pending,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn renounce_admin(env: Env) -> Result<(), EscrowError> {
+        let mut config = storage::get_config(&env)?;
+        let admin = config.admin.clone().ok_or(EscrowError::Unauthorized)?;
+        admin.require_auth();
+
+        config.admin = None;
+        config.pending_admin = None;
+        storage::set_config(&env, &config);
+        extend_instance_clamped(&env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+
+        events::publish_admin_config(
+            &env,
+            AdminConfigEvent {
+                admin: None,
+                pending_admin: None,
+                updated_by: admin,
+            },
+        );
+        Ok(())
     }
 }
 
