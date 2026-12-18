@@ -14,8 +14,9 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
 
 use crate::errors::EscrowError;
 use crate::events::{
-    TaskAcceptedEvent, TaskDisputedEvent, TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent,
-    TaskResolvedEvent, TaskSettledEvent, TaskSubmittedEvent,
+    PayoutClaimedEvent, SettlementProposedEvent, TaskAcceptedEvent, TaskDisputedEvent,
+    TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent, TaskResolvedEvent, TaskSettledEvent,
+    TaskSubmittedEvent,
 };
 use crate::storage::{
     extend_instance_clamped, required_active_task_ttl, touch_active_task_ttl,
@@ -24,9 +25,9 @@ use crate::storage::{
 };
 use crate::types::{
     ContractConfig, RefundReason, ReleaseReason, SettlementReason, Task, TaskStatus,
-    CONTRACT_VERSION, MAX_ACCEPT_WINDOW_SECS, MAX_ALLOWED_TOKENS, MAX_DELIVERY_WINDOW_SECS,
-    MAX_DISPUTES_PER_PARTY, MAX_PROOF_REVISIONS, MAX_REVIEW_WINDOW_SECS, MAX_TASK_ID,
-    MIN_ACCEPT_WINDOW_SECS, MIN_DELIVERY_WINDOW_SECS, MIN_REVIEW_WINDOW_SECS,
+    CONTRACT_VERSION, DISPUTE_ESCALATION_DELAY_SECS, MAX_ACCEPT_WINDOW_SECS, MAX_ALLOWED_TOKENS,
+    MAX_DELIVERY_WINDOW_SECS, MAX_DISPUTES_PER_PARTY, MAX_PROOF_REVISIONS, MAX_REVIEW_WINDOW_SECS,
+    MAX_TASK_ID, MIN_ACCEPT_WINDOW_SECS, MIN_DELIVERY_WINDOW_SECS, MIN_REVIEW_WINDOW_SECS,
     RESUME_DELIVERY_GRACE_SECS, RESUME_REVIEW_GRACE_SECS,
 };
 
@@ -556,6 +557,208 @@ impl GigPayEscrowV2 {
             None,
             now,
         )
+    }
+
+    pub fn propose_settlement(
+        env: Env,
+        task_id: u64,
+        proposer: Address,
+        client_amount: i128,
+        freelancer_amount: i128,
+    ) -> Result<u32, EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status != TaskStatus::Disputed {
+            return Err(EscrowError::InvalidState);
+        }
+        if proposer != task.client && proposer != task.freelancer {
+            return Err(EscrowError::Unauthorized);
+        }
+        if client_amount < 0
+            || freelancer_amount < 0
+            || client_amount.checked_add(freelancer_amount) != Some(task.amount)
+        {
+            return Err(EscrowError::InvalidSplit);
+        }
+
+        let next_nonce = task
+            .proposal_nonce
+            .checked_add(1)
+            .ok_or(EscrowError::CounterOverflow)?;
+
+        proposer.require_auth();
+
+        task.proposal_nonce = next_nonce;
+        task.proposal_proposer = Some(proposer.clone());
+        task.proposal_client_amt = Some(client_amount);
+        task.proposal_fl_amt = Some(freelancer_amount);
+        storage::set_task(&env, &task);
+
+        touch_active_task_ttl(
+            &env,
+            task_id,
+            ACTIVE_TASK_TTL_THRESHOLD,
+            MIN_ACTIVE_TASK_TTL,
+        );
+
+        events::publish_proposed(
+            &env,
+            task_id,
+            SettlementProposedEvent {
+                proposer,
+                nonce: next_nonce,
+                client_amount,
+                freelancer_amount,
+            },
+        );
+
+        Ok(next_nonce)
+    }
+
+    pub fn accept_settlement(
+        env: Env,
+        task_id: u64,
+        acceptor: Address,
+        expected_nonce: u32,
+        expected_client_amount: i128,
+        expected_freelancer_amount: i128,
+    ) -> Result<(), EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status != TaskStatus::Disputed {
+            return Err(EscrowError::InvalidState);
+        }
+
+        let proposer = task
+            .proposal_proposer
+            .clone()
+            .ok_or(EscrowError::NoActiveProposal)?;
+        let client_amt = task
+            .proposal_client_amt
+            .ok_or(EscrowError::NoActiveProposal)?;
+        let fl_amt = task.proposal_fl_amt.ok_or(EscrowError::NoActiveProposal)?;
+
+        if (acceptor != task.client && acceptor != task.freelancer) || acceptor == proposer {
+            return Err(EscrowError::Unauthorized);
+        }
+
+        acceptor.require_auth();
+
+        if task.proposal_nonce != expected_nonce
+            || client_amt != expected_client_amount
+            || fl_amt != expected_freelancer_amount
+        {
+            return Err(EscrowError::ProposalMismatch);
+        }
+
+        let now = env.ledger().timestamp();
+        finalize_settlement(
+            &env,
+            &mut task,
+            SettlementReason::MutualAgreement,
+            client_amt,
+            fl_amt,
+            None,
+            now,
+        )
+    }
+
+    pub fn arbitrate_dispute(
+        env: Env,
+        task_id: u64,
+        client_amount: i128,
+        freelancer_amount: i128,
+        ruling_hash: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        let arbitrator = task
+            .arbitrator
+            .clone()
+            .ok_or(EscrowError::ArbitrationNotEnabled)?;
+        if task.status != TaskStatus::Disputed {
+            return Err(EscrowError::InvalidState);
+        }
+        if storage::is_zero_hash(&ruling_hash) {
+            return Err(EscrowError::EmptyHash);
+        }
+
+        let disputed_at = task.disputed_at.ok_or(EscrowError::InvalidState)?;
+        let now = env.ledger().timestamp();
+        if now < disputed_at.saturating_add(DISPUTE_ESCALATION_DELAY_SECS) {
+            return Err(EscrowError::EscalationDelayNotElapsed);
+        }
+        if client_amount < 0
+            || freelancer_amount < 0
+            || client_amount.checked_add(freelancer_amount) != Some(task.amount)
+        {
+            return Err(EscrowError::InvalidSplit);
+        }
+
+        arbitrator.require_auth();
+
+        finalize_settlement(
+            &env,
+            &mut task,
+            SettlementReason::ArbitrationRuling,
+            client_amount,
+            freelancer_amount,
+            Some(ruling_hash),
+            now,
+        )
+    }
+
+    pub fn claim_payout(env: Env, task_id: u64, recipient: Address) -> Result<i128, EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status != TaskStatus::Settled {
+            return Err(EscrowError::InvalidState);
+        }
+
+        let is_client = recipient == task.client;
+        let is_freelancer = recipient == task.freelancer;
+        if !is_client && !is_freelancer {
+            return Err(EscrowError::Unauthorized);
+        }
+
+        let payout = if is_client {
+            task.client_payout
+        } else {
+            task.freelancer_payout
+        };
+        if payout <= 0 {
+            return Err(EscrowError::NothingToClaim);
+        }
+
+        if is_client {
+            task.client_payout = 0;
+        } else {
+            task.freelancer_payout = 0;
+        }
+        storage::set_task(&env, &task);
+        storage::sub_total_locked(&env, &task.token, payout)?;
+
+        if task.client_payout == 0 && task.freelancer_payout == 0 {
+            touch_terminal_task_ttl(&env, task_id);
+        } else {
+            touch_active_task_ttl(
+                &env,
+                task_id,
+                ACTIVE_TASK_TTL_THRESHOLD,
+                MIN_ACTIVE_TASK_TTL,
+            );
+        }
+
+        events::publish_claimed(
+            &env,
+            task_id,
+            PayoutClaimedEvent {
+                recipient: recipient.clone(),
+                amount: payout,
+                remaining_client: task.client_payout,
+                remaining_freelancer: task.freelancer_payout,
+            },
+        );
+
+        let self_addr = env.current_contract_address();
+        token::Client::new(&env, &task.token).transfer(&self_addr, &recipient, &payout);
+        Ok(payout)
     }
 
     pub fn get_config(env: Env) -> Result<ContractConfig, EscrowError> {
