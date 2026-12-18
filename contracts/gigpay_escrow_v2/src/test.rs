@@ -5,7 +5,9 @@ use soroban_sdk::{
 
 use crate::errors::EscrowError;
 use crate::events::{
-    TaskAcceptedEvent, TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent, TaskSubmittedEvent,
+    AdminConfigEvent, PauseConfigEvent, PayoutClaimedEvent, SettlementProposedEvent,
+    TaskAcceptedEvent, TaskDisputedEvent, TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent,
+    TaskResolvedEvent, TaskSettledEvent, TaskSubmittedEvent, TokenConfigEvent,
 };
 use crate::storage::{
     add_total_locked, extend_instance_clamped, get_config, get_task, is_zero_hash,
@@ -13,10 +15,11 @@ use crate::storage::{
     LEDGERS_PER_DAY, MIN_ACTIVE_TASK_TTL,
 };
 use crate::types::{
-    ContractConfig, RefundReason, ReleaseReason, TaskStatus, CONTRACT_VERSION,
-    MAX_ACCEPT_WINDOW_SECS, MAX_ALLOWED_TOKENS, MAX_DELIVERY_WINDOW_SECS, MAX_PROOF_REVISIONS,
-    MAX_REVIEW_WINDOW_SECS, MIN_ACCEPT_WINDOW_SECS, MIN_DELIVERY_WINDOW_SECS,
-    MIN_REVIEW_WINDOW_SECS,
+    ContractConfig, RefundReason, ReleaseReason, SettlementReason, TaskStatus, CONTRACT_VERSION,
+    DISPUTE_ESCALATION_DELAY_SECS, MAX_ACCEPT_WINDOW_SECS, MAX_ALLOWED_TOKENS,
+    MAX_DELIVERY_WINDOW_SECS, MAX_DISPUTES_PER_PARTY, MAX_PROOF_REVISIONS, MAX_REVIEW_WINDOW_SECS,
+    MIN_ACCEPT_WINDOW_SECS, MIN_DELIVERY_WINDOW_SECS, MIN_REVIEW_WINDOW_SECS,
+    RESUME_DELIVERY_GRACE_SECS, RESUME_REVIEW_GRACE_SECS,
 };
 use crate::{GigPayEscrowV2, GigPayEscrowV2Client};
 
@@ -1427,4 +1430,950 @@ fn test_dynamic_ttl_clamping_and_180_day_schedule() {
     fx.client.submit_work(&task_id, &fx.proof(3));
     fx.client.approve_task(&task_id, &Some(fx.proof(3)));
     assert_eq!(fx.client.get_task(&task_id).status, TaskStatus::Released);
+}
+
+#[soroban_sdk::contract]
+pub struct TrustlineDosToken;
+
+#[soroban_sdk::contractimpl]
+impl TrustlineDosToken {
+    pub fn set_blocked_recipient(env: Env, blocked: Option<Address>) {
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "blocked"), &blocked);
+    }
+
+    pub fn mint(env: Env, to: Address, amount: i128) {
+        let key = (Symbol::new(&env, "bal"), to);
+        let prev: i128 = env.storage().instance().get(&key).unwrap_or(0);
+        env.storage().instance().set(&key, &(prev + amount));
+    }
+
+    pub fn balance(env: Env, id: Address) -> i128 {
+        env.storage()
+            .instance()
+            .get(&(Symbol::new(&env, "bal"), id))
+            .unwrap_or(0)
+    }
+
+    pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
+        from.require_auth();
+        let blocked: Option<Address> = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "blocked"))
+            .unwrap_or(None);
+        if blocked.as_ref() == Some(&to) {
+            panic!("missing trustline for recipient");
+        }
+        let from_key = (Symbol::new(&env, "bal"), from);
+        let to_key = (Symbol::new(&env, "bal"), to);
+        let from_bal: i128 = env.storage().instance().get(&from_key).unwrap_or(0);
+        let to_bal: i128 = env.storage().instance().get(&to_key).unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&from_key, &(from_bal - amount));
+        env.storage().instance().set(&to_key, &(to_bal + amount));
+    }
+}
+
+#[test]
+fn test_dispute_freezes_all_release_and_timeout_paths() {
+    let fx = TestFixture::new(true);
+    let task_id = fx.fund_default(5_000_000);
+    fx.client.accept_task(&task_id);
+    fx.client.submit_work(&task_id, &fx.proof(7));
+
+    assert_eq!(
+        fx.client
+            .try_raise_dispute(&task_id, &fx.alice, &fx.proof(0)),
+        Err(Ok(EscrowError::EmptyHash))
+    );
+    assert_eq!(
+        fx.client.try_raise_dispute(&task_id, &fx.arb, &fx.proof(9)),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+
+    fx.client.raise_dispute(&task_id, &fx.alice, &fx.proof(9));
+    assert_eq!(fx.client.get_task(&task_id).status, TaskStatus::Disputed);
+
+    assert_eq!(
+        fx.client.try_raise_dispute(&task_id, &fx.bob, &fx.proof(8)),
+        Err(Ok(EscrowError::TaskDisputed))
+    );
+    assert_eq!(
+        fx.client.try_approve_task(&task_id, &None),
+        Err(Ok(EscrowError::TaskDisputed))
+    );
+    assert_eq!(
+        fx.client.try_submit_work(&task_id, &fx.proof(11)),
+        Err(Ok(EscrowError::TaskDisputed))
+    );
+    assert_eq!(
+        fx.client.try_claim_delivery_timeout(&task_id),
+        Err(Ok(EscrowError::TaskDisputed))
+    );
+    assert_eq!(
+        fx.client.try_claim_review_timeout(&task_id),
+        Err(Ok(EscrowError::TaskDisputed))
+    );
+
+    // Post-deadline raise_dispute rejected
+    let task2 = fx.fund_default(2_000_000);
+    fx.client.accept_task(&task2);
+    let dl2 = fx.client.get_task(&task2).delivery_deadline;
+    fx.env.ledger().with_mut(|li| li.timestamp = dl2 + 1);
+    assert_eq!(
+        fx.client.try_raise_dispute(&task2, &fx.alice, &fx.proof(1)),
+        Err(Ok(EscrowError::DeadlineExpired))
+    );
+}
+
+#[test]
+fn test_split_per_party_dispute_quotas() {
+    let fx = TestFixture::new(true);
+    let task_id = fx.fund_default(4_000_000);
+    fx.client.accept_task(&task_id);
+
+    for i in 1..=MAX_DISPUTES_PER_PARTY {
+        fx.client
+            .raise_dispute(&task_id, &fx.bob, &fx.proof(i as u8));
+        fx.client.resolve_dispute(&task_id);
+    }
+    assert_eq!(
+        fx.client.try_raise_dispute(&task_id, &fx.bob, &fx.proof(9)),
+        Err(Ok(EscrowError::MaxDisputesReached))
+    );
+
+    // Client still has full 3-dispute quota untouched
+    for i in 1..=MAX_DISPUTES_PER_PARTY {
+        fx.client
+            .raise_dispute(&task_id, &fx.alice, &fx.proof((10 + i) as u8));
+        fx.client.resolve_dispute(&task_id);
+    }
+    assert_eq!(
+        fx.client
+            .try_raise_dispute(&task_id, &fx.alice, &fx.proof(99)),
+        Err(Ok(EscrowError::MaxDisputesReached))
+    );
+    let task = fx.client.get_task(&task_id);
+    assert_eq!(task.client_dispute_count, MAX_DISPUTES_PER_PARTY);
+    assert_eq!(task.freelancer_dispute_count, MAX_DISPUTES_PER_PARTY);
+}
+
+#[test]
+fn test_resolve_dispute_anti_griefing_accepted_clocks() {
+    let fx = TestFixture::new(true);
+    let now = fx.env.ledger().timestamp();
+    let long_delivery = now + MIN_ACCEPT_WINDOW_SECS + 10 * 86_400;
+    let task_id = fx.client.fund_task(
+        &fx.alice,
+        &fx.bob,
+        &fx.token_id,
+        &3_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &long_delivery,
+        &MIN_REVIEW_WINDOW_SECS,
+        &None,
+    );
+    fx.client.accept_task(&task_id);
+
+    // Freelancer dispute + resolve must NOT extend delivery_deadline
+    fx.client.raise_dispute(&task_id, &fx.bob, &fx.proof(1));
+    fx.env.ledger().with_mut(|li| li.timestamp += 86_400);
+    fx.client.resolve_dispute(&task_id);
+    assert_eq!(
+        fx.client.get_task(&task_id).delivery_deadline,
+        long_delivery
+    );
+
+    // Client dispute + resolve after 20 days preserves unused delivery time
+    let t_dispute = fx.env.ledger().timestamp();
+    let unused = long_delivery - t_dispute;
+    fx.client.raise_dispute(&task_id, &fx.alice, &fx.proof(2));
+    fx.env.ledger().with_mut(|li| li.timestamp += 20 * 86_400);
+    let t_res = fx.env.ledger().timestamp();
+    fx.client.resolve_dispute(&task_id);
+    let resumed = fx.client.get_task(&task_id);
+    assert_eq!(resumed.status, TaskStatus::Accepted);
+    assert_eq!(
+        resumed.delivery_deadline,
+        t_res + unused.max(RESUME_DELIVERY_GRACE_SECS)
+    );
+}
+
+#[test]
+fn test_resolve_dispute_submitted_preserves_remaining_review_secs() {
+    let fx = TestFixture::new(true);
+    let now = fx.env.ledger().timestamp();
+    let task_id = fx.client.fund_task(
+        &fx.alice,
+        &fx.bob,
+        &fx.token_id,
+        &3_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MIN_ACCEPT_WINDOW_SECS + 86_400),
+        &MAX_REVIEW_WINDOW_SECS,
+        &None,
+    );
+    fx.client.accept_task(&task_id);
+    fx.client.submit_work(&task_id, &fx.proof(5));
+    fx.env.ledger().with_mut(|li| li.timestamp += 86_400);
+
+    let before_freeze = fx.client.get_task(&task_id).review_deadline.unwrap();
+    let t_dispute = fx.env.ledger().timestamp();
+    let expected_remaining = before_freeze - t_dispute;
+
+    fx.client.raise_dispute(&task_id, &fx.bob, &fx.proof(6));
+    assert_eq!(
+        fx.client.get_task(&task_id).remaining_review_secs,
+        Some(expected_remaining)
+    );
+
+    fx.env.ledger().with_mut(|li| li.timestamp += 5 * 86_400);
+    let t_res = fx.env.ledger().timestamp();
+    fx.client.resolve_dispute(&task_id);
+    let after_res = fx.client.get_task(&task_id);
+    assert_eq!(after_res.status, TaskStatus::Submitted);
+    assert_eq!(after_res.remaining_review_secs, None);
+    assert_eq!(
+        after_res.review_deadline,
+        Some(t_res + expected_remaining.max(RESUME_REVIEW_GRACE_SECS))
+    );
+}
+
+#[test]
+fn test_mutual_settlement_nonce_and_frontrun_protection() {
+    let fx = TestFixture::new(true);
+    let task_id = fx.fund_default(10_000_000);
+    fx.client.accept_task(&task_id);
+    fx.client.raise_dispute(&task_id, &fx.alice, &fx.proof(4));
+
+    assert_eq!(
+        fx.client
+            .try_propose_settlement(&task_id, &fx.alice, &6_000_000, &3_000_000),
+        Err(Ok(EscrowError::InvalidSplit))
+    );
+    assert_eq!(
+        fx.client
+            .try_propose_settlement(&task_id, &fx.alice, &-1, &10_000_001),
+        Err(Ok(EscrowError::InvalidSplit))
+    );
+
+    let n1 = fx
+        .client
+        .propose_settlement(&task_id, &fx.alice, &4_000_000, &6_000_000);
+    assert_eq!(n1, 1);
+
+    // Self-acceptance forbidden
+    assert_eq!(
+        fx.client
+            .try_accept_settlement(&task_id, &fx.alice, &1, &4_000_000, &6_000_000),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+
+    // Front-run / stale expectation rejected
+    let n2 = fx
+        .client
+        .propose_settlement(&task_id, &fx.alice, &9_000_000, &1_000_000);
+    assert_eq!(n2, 2);
+    assert_eq!(
+        fx.client
+            .try_accept_settlement(&task_id, &fx.bob, &1, &4_000_000, &6_000_000),
+        Err(Ok(EscrowError::ProposalMismatch))
+    );
+
+    // Resolve and re-dispute: nonce must NOT reset
+    fx.client.resolve_dispute(&task_id);
+    fx.client.raise_dispute(&task_id, &fx.bob, &fx.proof(5));
+    assert_eq!(
+        fx.client
+            .try_accept_settlement(&task_id, &fx.alice, &2, &9_000_000, &1_000_000),
+        Err(Ok(EscrowError::NoActiveProposal))
+    );
+
+    let n3 = fx
+        .client
+        .propose_settlement(&task_id, &fx.bob, &3_000_000, &7_000_000);
+    assert_eq!(n3, 3);
+    fx.client
+        .accept_settlement(&task_id, &fx.alice, &3, &3_000_000, &7_000_000);
+
+    let settled = fx.client.get_task(&task_id);
+    assert_eq!(settled.status, TaskStatus::Settled);
+    assert_eq!(settled.client_payout, 3_000_000);
+    assert_eq!(settled.freelancer_payout, 7_000_000);
+    assert!(settled.disputed_by.is_some());
+
+    assert_eq!(fx.client.claim_payout(&task_id, &fx.alice), 3_000_000);
+    assert_eq!(fx.client.claim_payout(&task_id, &fx.bob), 7_000_000);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 0);
+}
+
+#[test]
+fn test_refund_by_freelancer_all_allowed_states_and_pull_claim() {
+    let fx = TestFixture::new(true);
+    let alice_start = fx.token.balance(&fx.alice);
+
+    let t1 = fx.fund_default(2_000_000);
+    fx.client.accept_task(&t1);
+    fx.client.refund_by_freelancer(&t1);
+
+    let t2 = fx.fund_default(3_000_000);
+    fx.client.accept_task(&t2);
+    fx.client.submit_work(&t2, &fx.proof(2));
+    fx.client.refund_by_freelancer(&t2);
+
+    let t3 = fx.fund_default(4_000_000);
+    fx.client.accept_task(&t3);
+    fx.client.raise_dispute(&t3, &fx.alice, &fx.proof(3));
+    fx.client.refund_by_freelancer(&t3);
+
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 9_000_000);
+    assert_eq!(fx.client.claim_payout(&t1, &fx.alice), 2_000_000);
+    assert_eq!(fx.client.claim_payout(&t2, &fx.alice), 3_000_000);
+    assert_eq!(fx.client.claim_payout(&t3, &fx.alice), 4_000_000);
+    assert_eq!(
+        fx.client.try_claim_payout(&t1, &fx.alice),
+        Err(Ok(EscrowError::NothingToClaim))
+    );
+    assert_eq!(
+        fx.client.try_claim_payout(&t1, &fx.bob),
+        Err(Ok(EscrowError::NothingToClaim))
+    );
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 0);
+    assert_eq!(fx.token.balance(&fx.alice), alice_start);
+}
+
+#[test]
+fn test_arbitrate_dispute_delay_ruling_and_none_guard() {
+    let fx = TestFixture::new(true);
+    let (accept_dl, delivery_dl, review_win) = fx.default_deadlines();
+    let no_arb_task = fx.client.fund_task(
+        &fx.alice,
+        &fx.bob,
+        &fx.token_id,
+        &2_000_000,
+        &accept_dl,
+        &delivery_dl,
+        &review_win,
+        &None,
+    );
+    fx.client.accept_task(&no_arb_task);
+    fx.client
+        .raise_dispute(&no_arb_task, &fx.alice, &fx.proof(1));
+    assert_eq!(
+        fx.client
+            .try_arbitrate_dispute(&no_arb_task, &1_000_000, &1_000_000, &fx.proof(2)),
+        Err(Ok(EscrowError::ArbitrationNotEnabled))
+    );
+
+    let arb_task = fx.fund_default(5_000_000);
+    fx.client.accept_task(&arb_task);
+    fx.client.raise_dispute(&arb_task, &fx.bob, &fx.proof(8));
+
+    assert_eq!(
+        fx.client
+            .try_arbitrate_dispute(&arb_task, &2_000_000, &3_000_000, &fx.proof(0)),
+        Err(Ok(EscrowError::EmptyHash))
+    );
+    assert_eq!(
+        fx.client
+            .try_arbitrate_dispute(&arb_task, &2_000_000, &3_000_000, &fx.proof(9)),
+        Err(Ok(EscrowError::EscalationDelayNotElapsed))
+    );
+
+    fx.env
+        .ledger()
+        .with_mut(|li| li.timestamp += DISPUTE_ESCALATION_DELAY_SECS);
+    let ruling = fx.proof(42);
+    fx.client
+        .arbitrate_dispute(&arb_task, &2_000_000, &3_000_000, &ruling);
+    let settled = fx.client.get_task(&arb_task);
+    assert_eq!(settled.status, TaskStatus::Settled);
+    assert_eq!(settled.ruling_hash, Some(ruling));
+    assert_eq!(fx.client.claim_payout(&arb_task, &fx.bob), 3_000_000);
+    assert_eq!(fx.client.claim_payout(&arb_task, &fx.alice), 2_000_000);
+}
+
+#[test]
+fn test_pull_claim_trustline_dos_protection() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.timestamp = 1_700_000_000);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let dos_token_id = env.register(TrustlineDosToken, ());
+    let dos_token = TrustlineDosTokenClient::new(&env, &dos_token_id);
+
+    let mut allowed = Vec::new(&env);
+    allowed.push_back(dos_token_id.clone());
+    let escrow_id = env.register(GigPayEscrowV2, (None::<Address>, allowed, 1_000_000_i128));
+    let escrow = GigPayEscrowV2Client::new(&env, &escrow_id);
+
+    dos_token.mint(&alice, &10_000_000);
+    let now = env.ledger().timestamp();
+    let task_id = escrow.fund_task(
+        &alice,
+        &bob,
+        &dos_token_id,
+        &10_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MIN_ACCEPT_WINDOW_SECS + MIN_DELIVERY_WINDOW_SECS + 86_400),
+        &MIN_REVIEW_WINDOW_SECS,
+        &None,
+    );
+    escrow.accept_task(&task_id);
+    escrow.raise_dispute(&task_id, &alice, &BytesN::from_array(&env, &[1u8; 32]));
+    escrow.propose_settlement(&task_id, &alice, &4_000_000, &6_000_000);
+    escrow.accept_settlement(&task_id, &bob, &1, &4_000_000, &6_000_000);
+
+    // Simulate Alice missing a trustline: Bob must still pull his 60% share cleanly
+    dos_token.set_blocked_recipient(&Some(alice.clone()));
+    assert_eq!(escrow.claim_payout(&task_id, &bob), 6_000_000);
+    assert_eq!(dos_token.balance(&bob), 6_000_000);
+    assert_eq!(escrow.get_total_locked(&dos_token_id), 4_000_000);
+
+    // Alice restores trustline and pulls her 40% share later
+    dos_token.set_blocked_recipient(&None);
+    assert_eq!(escrow.claim_payout(&task_id, &alice), 4_000_000);
+    assert_eq!(dos_token.balance(&alice), 4_000_000);
+    assert_eq!(escrow.get_total_locked(&dos_token_id), 0);
+}
+
+#[test]
+fn test_unmocked_auth_matrix_disputes_settlement_and_claim() {
+    let fx = TestFixture::new(false);
+    fx.env.mock_all_auths();
+    let t1 = fx.fund_default(5_000_000);
+    fx.client.accept_task(&t1);
+    fx.env.set_auths(&[]);
+
+    // raise_dispute
+    assert!(fx
+        .client
+        .try_raise_dispute(&t1, &fx.alice, &fx.proof(1))
+        .is_err());
+    fx.env.mock_auths(&[MockAuth {
+        address: &fx.alice,
+        invoke: &MockAuthInvoke {
+            contract: &fx.contract_id,
+            fn_name: "raise_dispute",
+            args: (t1, fx.alice.clone(), fx.proof(1)).into_val(&fx.env),
+            sub_invokes: &[],
+        },
+    }]);
+    fx.client.raise_dispute(&t1, &fx.alice, &fx.proof(1));
+
+    // resolve_dispute: wrong party (bob) fails, disputer (alice) succeeds
+    fx.env.set_auths(&[]);
+    assert!(fx.client.try_resolve_dispute(&t1).is_err());
+    fx.env.mock_auths(&[MockAuth {
+        address: &fx.bob,
+        invoke: &MockAuthInvoke {
+            contract: &fx.contract_id,
+            fn_name: "resolve_dispute",
+            args: (t1,).into_val(&fx.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(fx.client.try_resolve_dispute(&t1).is_err());
+    fx.env.mock_auths(&[MockAuth {
+        address: &fx.alice,
+        invoke: &MockAuthInvoke {
+            contract: &fx.contract_id,
+            fn_name: "resolve_dispute",
+            args: (t1,).into_val(&fx.env),
+            sub_invokes: &[],
+        },
+    }]);
+    fx.client.resolve_dispute(&t1);
+
+    // Re-dispute + propose_settlement + accept_settlement + arbitrate_dispute
+    fx.env.mock_all_auths();
+    fx.client.raise_dispute(&t1, &fx.bob, &fx.proof(2));
+    fx.env.set_auths(&[]);
+    assert!(fx
+        .client
+        .try_propose_settlement(&t1, &fx.bob, &2_000_000, &3_000_000)
+        .is_err());
+    fx.env.mock_auths(&[MockAuth {
+        address: &fx.bob,
+        invoke: &MockAuthInvoke {
+            contract: &fx.contract_id,
+            fn_name: "propose_settlement",
+            args: (t1, fx.bob.clone(), 2_000_000_i128, 3_000_000_i128).into_val(&fx.env),
+            sub_invokes: &[],
+        },
+    }]);
+    fx.client
+        .propose_settlement(&t1, &fx.bob, &2_000_000, &3_000_000);
+
+    fx.env.set_auths(&[]);
+    assert!(fx
+        .client
+        .try_accept_settlement(&t1, &fx.alice, &1, &2_000_000, &3_000_000)
+        .is_err());
+    fx.env.mock_auths(&[MockAuth {
+        address: &fx.alice,
+        invoke: &MockAuthInvoke {
+            contract: &fx.contract_id,
+            fn_name: "accept_settlement",
+            args: (t1, fx.alice.clone(), 1u32, 2_000_000_i128, 3_000_000_i128).into_val(&fx.env),
+            sub_invokes: &[],
+        },
+    }]);
+    fx.client
+        .accept_settlement(&t1, &fx.alice, &1, &2_000_000, &3_000_000);
+
+    // Permissionless claim_payout requires zero auth, rejects non-party
+    fx.env.set_auths(&[]);
+    assert_eq!(
+        fx.client.try_claim_payout(&t1, &fx.arb),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(fx.client.claim_payout(&t1, &fx.alice), 2_000_000);
+    assert_eq!(fx.client.claim_payout(&t1, &fx.bob), 3_000_000);
+
+    // arbitrate_dispute auth check
+    fx.env.mock_all_auths();
+    let t2 = fx.fund_default(4_000_000);
+    fx.client.accept_task(&t2);
+    fx.client.raise_dispute(&t2, &fx.alice, &fx.proof(3));
+    fx.env
+        .ledger()
+        .with_mut(|li| li.timestamp += DISPUTE_ESCALATION_DELAY_SECS);
+    fx.env.set_auths(&[]);
+    assert!(fx
+        .client
+        .try_arbitrate_dispute(&t2, &1_000_000, &3_000_000, &fx.proof(4))
+        .is_err());
+    fx.env.mock_auths(&[MockAuth {
+        address: &fx.arb,
+        invoke: &MockAuthInvoke {
+            contract: &fx.contract_id,
+            fn_name: "arbitrate_dispute",
+            args: (t2, 1_000_000_i128, 3_000_000_i128, fx.proof(4)).into_val(&fx.env),
+            sub_invokes: &[],
+        },
+    }]);
+    fx.client
+        .arbitrate_dispute(&t2, &1_000_000, &3_000_000, &fx.proof(4));
+}
+
+#[test]
+fn test_config_admin_tokens_pause_and_two_step_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.timestamp = 1_700_000_000);
+
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let t_admin = Address::generate(&env);
+    let tok1 = env
+        .register_stellar_asset_contract_v2(t_admin.clone())
+        .address();
+    let tok2 = env.register_stellar_asset_contract_v2(t_admin).address();
+    token::StellarAssetClient::new(&env, &tok1).mint(&alice, &10_000_000);
+
+    let mut allowed = Vec::new(&env);
+    allowed.push_back(tok1.clone());
+    let contract_id = env.register(
+        GigPayEscrowV2,
+        (Some(admin1.clone()), allowed, 1_000_000_i128),
+    );
+    let client = GigPayEscrowV2Client::new(&env, &contract_id);
+
+    // Fund active escrow before pause
+    let now = env.ledger().timestamp();
+    let t_id = client.fund_task(
+        &alice,
+        &bob,
+        &tok1,
+        &2_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MIN_ACCEPT_WINDOW_SECS + MIN_DELIVERY_WINDOW_SECS + 86_400),
+        &MIN_REVIEW_WINDOW_SECS,
+        &None,
+    );
+
+    // Pause blocks new fund_task, never blocks existing escrows
+    client.set_funding_paused(&true);
+    assert_eq!(
+        client.try_fund_task(
+            &alice,
+            &bob,
+            &tok1,
+            &2_000_000,
+            &(now + MIN_ACCEPT_WINDOW_SECS),
+            &(now + MIN_ACCEPT_WINDOW_SECS + MIN_DELIVERY_WINDOW_SECS + 86_400),
+            &MIN_REVIEW_WINDOW_SECS,
+            &None,
+        ),
+        Err(Ok(EscrowError::FundingPaused))
+    );
+    client.accept_task(&t_id);
+    client.refund_by_freelancer(&t_id);
+    assert_eq!(client.claim_payout(&t_id, &alice), 2_000_000);
+    client.set_funding_paused(&false);
+
+    // Token allowlist controls
+    assert_eq!(
+        client.try_set_token_allowed(&contract_id, &true),
+        Err(Ok(EscrowError::InvalidToken))
+    );
+    assert_eq!(
+        client.try_set_token_allowed(&tok1, &false),
+        Err(Ok(EscrowError::EmptyAllowlist))
+    );
+    client.set_token_allowed(&tok2, &true);
+    assert_eq!(client.get_config().allowed_tokens.len(), 2);
+    client.set_token_allowed(&tok1, &false);
+    assert_eq!(client.get_config().allowed_tokens.len(), 1);
+
+    // 2-step admin handover + renounce
+    assert_eq!(
+        client.try_propose_admin(&contract_id),
+        Err(Ok(EscrowError::InvalidAdmin))
+    );
+    assert_eq!(
+        client.try_accept_admin(),
+        Err(Ok(EscrowError::PendingAdminMissing))
+    );
+    client.propose_admin(&admin2);
+    client.accept_admin();
+    assert_eq!(client.get_config().admin, Some(admin2));
+    assert_eq!(client.get_config().pending_admin, None);
+
+    client.renounce_admin();
+    assert_eq!(client.get_config().admin, None);
+    assert_eq!(
+        client.try_set_funding_paused(&true),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+}
+
+#[test]
+fn test_admin_none_rejects_all_admin_calls() {
+    let fx = TestFixture::new(true);
+    assert_eq!(
+        fx.client.try_set_token_allowed(&fx.token_id, &false),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(
+        fx.client.try_set_funding_paused(&true),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(
+        fx.client.try_propose_admin(&fx.alice),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(
+        fx.client.try_accept_admin(),
+        Err(Ok(EscrowError::PendingAdminMissing))
+    );
+    assert_eq!(
+        fx.client.try_renounce_admin(),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+}
+
+#[test]
+fn test_dispute_and_settlement_event_topics_and_payloads() {
+    let fx = TestFixture::new(true);
+    let task_id = fx.fund_default(5_000_000);
+    fx.client.accept_task(&task_id);
+    let t_disp = fx.env.ledger().timestamp();
+    fx.client.raise_dispute(&task_id, &fx.alice, &fx.proof(1));
+
+    assert_contract_event(
+        &fx.env,
+        &fx.contract_id,
+        vec![
+            &fx.env,
+            Symbol::new(&fx.env, "escrow").into_val(&fx.env),
+            Symbol::new(&fx.env, "disputed").into_val(&fx.env),
+            task_id.into_val(&fx.env),
+        ],
+        &TaskDisputedEvent {
+            disputed_by: fx.alice.clone(),
+            reason_hash: fx.proof(1),
+            client_dispute_count: 1,
+            freelancer_dispute_count: 0,
+            disputed_at: t_disp,
+        },
+    );
+
+    let before_dl = fx.client.get_task(&task_id).delivery_deadline;
+    let expected_dl = t_disp + (before_dl - t_disp).max(RESUME_DELIVERY_GRACE_SECS);
+    fx.client.resolve_dispute(&task_id);
+    assert_contract_event(
+        &fx.env,
+        &fx.contract_id,
+        vec![
+            &fx.env,
+            Symbol::new(&fx.env, "escrow").into_val(&fx.env),
+            Symbol::new(&fx.env, "resolved").into_val(&fx.env),
+            task_id.into_val(&fx.env),
+        ],
+        &TaskResolvedEvent {
+            resolved_by: fx.alice.clone(),
+            resumed_status: TaskStatus::Accepted,
+            new_deadline: expected_dl,
+            resolved_at: t_disp,
+        },
+    );
+
+    fx.client.raise_dispute(&task_id, &fx.bob, &fx.proof(2));
+    let n = fx
+        .client
+        .propose_settlement(&task_id, &fx.bob, &2_000_000, &3_000_000);
+    assert_contract_event(
+        &fx.env,
+        &fx.contract_id,
+        vec![
+            &fx.env,
+            Symbol::new(&fx.env, "escrow").into_val(&fx.env),
+            Symbol::new(&fx.env, "proposed").into_val(&fx.env),
+            task_id.into_val(&fx.env),
+        ],
+        &SettlementProposedEvent {
+            proposer: fx.bob.clone(),
+            nonce: n,
+            client_amount: 2_000_000,
+            freelancer_amount: 3_000_000,
+        },
+    );
+
+    fx.client
+        .accept_settlement(&task_id, &fx.alice, &n, &2_000_000, &3_000_000);
+    assert_contract_event(
+        &fx.env,
+        &fx.contract_id,
+        vec![
+            &fx.env,
+            Symbol::new(&fx.env, "escrow").into_val(&fx.env),
+            Symbol::new(&fx.env, "settled").into_val(&fx.env),
+            task_id.into_val(&fx.env),
+        ],
+        &TaskSettledEvent {
+            reason: SettlementReason::MutualAgreement,
+            client_amount: 2_000_000,
+            freelancer_amount: 3_000_000,
+            ruling_hash: None,
+            settled_at: t_disp,
+        },
+    );
+
+    fx.client.claim_payout(&task_id, &fx.alice);
+    assert_contract_event(
+        &fx.env,
+        &fx.contract_id,
+        vec![
+            &fx.env,
+            Symbol::new(&fx.env, "escrow").into_val(&fx.env),
+            Symbol::new(&fx.env, "claimed").into_val(&fx.env),
+            task_id.into_val(&fx.env),
+        ],
+        &PayoutClaimedEvent {
+            recipient: fx.alice.clone(),
+            amount: 2_000_000,
+            remaining_client: 0,
+            remaining_freelancer: 3_000_000,
+        },
+    );
+}
+
+#[test]
+fn test_admin_event_topics_and_payloads() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let t_admin = Address::generate(&env);
+    let tok1 = env
+        .register_stellar_asset_contract_v2(t_admin.clone())
+        .address();
+    let tok2 = env.register_stellar_asset_contract_v2(t_admin).address();
+
+    let mut allowed = Vec::new(&env);
+    allowed.push_back(tok1);
+    let contract_id = env.register(
+        GigPayEscrowV2,
+        (Some(admin.clone()), allowed, 1_000_000_i128),
+    );
+    let client = GigPayEscrowV2Client::new(&env, &contract_id);
+
+    client.set_token_allowed(&tok2, &true);
+    assert_contract_event(
+        &env,
+        &contract_id,
+        vec![
+            &env,
+            Symbol::new(&env, "escrow").into_val(&env),
+            Symbol::new(&env, "tokens").into_val(&env),
+            tok2.clone().into_val(&env),
+        ],
+        &TokenConfigEvent {
+            token: tok2,
+            allowed: true,
+            updated_by: admin.clone(),
+        },
+    );
+
+    client.set_funding_paused(&true);
+    assert_contract_event(
+        &env,
+        &contract_id,
+        vec![
+            &env,
+            Symbol::new(&env, "escrow").into_val(&env),
+            Symbol::new(&env, "paused").into_val(&env),
+        ],
+        &PauseConfigEvent {
+            paused: true,
+            updated_by: admin.clone(),
+        },
+    );
+
+    client.propose_admin(&admin2);
+    assert_contract_event(
+        &env,
+        &contract_id,
+        vec![
+            &env,
+            Symbol::new(&env, "escrow").into_val(&env),
+            Symbol::new(&env, "admin").into_val(&env),
+        ],
+        &AdminConfigEvent {
+            admin: Some(admin.clone()),
+            pending_admin: Some(admin2),
+            updated_by: admin,
+        },
+    );
+}
+
+#[test]
+fn test_scale_300_persistent_escrows() {
+    let fx = TestFixture::new(true);
+    fx.env.cost_estimate().budget().reset_unlimited();
+
+    let (accept_dl, delivery_dl, review_win) = fx.default_deadlines();
+    let per_task = 1_000_000_i128;
+
+    for _ in 0..300 {
+        fx.client.fund_task(
+            &fx.alice,
+            &fx.bob,
+            &fx.token_id,
+            &per_task,
+            &accept_dl,
+            &delivery_dl,
+            &review_win,
+            &None,
+        );
+    }
+
+    assert_eq!(fx.client.get_task_counter(), 300);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 300 * per_task);
+    assert_eq!(fx.token.balance(&fx.contract_id), 300 * per_task);
+    assert_eq!(fx.client.get_task(&1).id, 1);
+    assert_eq!(fx.client.get_task(&150).id, 150);
+    assert_eq!(fx.client.get_task(&300).id, 300);
+
+    fx.client.accept_task(&1);
+    fx.client.approve_task(&1, &None);
+    fx.client.cancel_task(&300);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 298 * per_task);
+}
+
+#[test]
+fn test_claim_payout_cei_effects_precede_token_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.timestamp = 1_700_000_000);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let hook_token_id = env.register(CeiHookToken, ());
+    let hook_token = CeiHookTokenClient::new(&env, &hook_token_id);
+
+    let mut allowed = Vec::new(&env);
+    allowed.push_back(hook_token_id.clone());
+    let escrow_id = env.register(GigPayEscrowV2, (None::<Address>, allowed, 1_000_000_i128));
+    let escrow = GigPayEscrowV2Client::new(&env, &escrow_id);
+
+    hook_token.configure(&escrow_id, &false);
+    hook_token.mint(&alice, &10_000_000);
+    let now = env.ledger().timestamp();
+    let task_id = escrow.fund_task(
+        &alice,
+        &bob,
+        &hook_token_id,
+        &5_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MIN_ACCEPT_WINDOW_SECS + MIN_DELIVERY_WINDOW_SECS + 86_400),
+        &MIN_REVIEW_WINDOW_SECS,
+        &None,
+    );
+    escrow.accept_task(&task_id);
+    escrow.refund_by_freelancer(&task_id);
+    assert_eq!(escrow.claim_payout(&task_id, &alice), 5_000_000);
+    assert_eq!(escrow.get_total_locked(&hook_token_id), 0);
+}
+
+#[test]
+fn test_dispute_settlement_and_refund_invalid_states() {
+    let fx = TestFixture::new(true);
+    let funded = fx.fund_default(2_000_000);
+    assert_eq!(
+        fx.client
+            .try_raise_dispute(&funded, &fx.alice, &fx.proof(1)),
+        Err(Ok(EscrowError::InvalidState))
+    );
+    assert_eq!(
+        fx.client.try_resolve_dispute(&funded),
+        Err(Ok(EscrowError::InvalidState))
+    );
+    assert_eq!(
+        fx.client.try_refund_by_freelancer(&funded),
+        Err(Ok(EscrowError::InvalidState))
+    );
+    assert_eq!(
+        fx.client
+            .try_propose_settlement(&funded, &fx.alice, &1_000_000, &1_000_000),
+        Err(Ok(EscrowError::InvalidState))
+    );
+    assert_eq!(
+        fx.client
+            .try_accept_settlement(&funded, &fx.bob, &1, &1_000_000, &1_000_000),
+        Err(Ok(EscrowError::InvalidState))
+    );
+    assert_eq!(
+        fx.client.try_claim_payout(&funded, &fx.alice),
+        Err(Ok(EscrowError::InvalidState))
+    );
+}
+
+#[test]
+fn test_arbitrate_dispute_100_percent_single_sided_payout() {
+    let fx = TestFixture::new(true);
+    let task_id = fx.fund_default(4_000_000);
+    fx.client.accept_task(&task_id);
+    fx.client.raise_dispute(&task_id, &fx.alice, &fx.proof(5));
+    fx.env
+        .ledger()
+        .with_mut(|li| li.timestamp += DISPUTE_ESCALATION_DELAY_SECS);
+
+    fx.client
+        .arbitrate_dispute(&task_id, &4_000_000, &0, &fx.proof(6));
+    assert_eq!(fx.client.claim_payout(&task_id, &fx.alice), 4_000_000);
+    assert_eq!(
+        fx.client.try_claim_payout(&task_id, &fx.bob),
+        Err(Ok(EscrowError::NothingToClaim))
+    );
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 0);
 }
