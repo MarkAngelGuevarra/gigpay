@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use soroban_sdk::{contracttype, symbol_short, Address, BytesN, Env};
 
 use crate::types::{RefundReason, ReleaseReason, SettlementReason, TaskStatus};
