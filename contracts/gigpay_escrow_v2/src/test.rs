@@ -9,8 +9,8 @@ use crate::events::{
 };
 use crate::storage::{
     add_total_locked, extend_instance_clamped, get_config, get_task, is_zero_hash,
-    required_active_task_ttl, set_config, set_task, sub_total_locked, LEDGERS_PER_DAY,
-    MIN_ACTIVE_TASK_TTL,
+    required_active_task_ttl, set_config, set_task, sub_total_locked, ACTIVE_TASK_BUFFER_LEDGERS,
+    LEDGERS_PER_DAY, MIN_ACTIVE_TASK_TTL,
 };
 use crate::types::{
     ContractConfig, RefundReason, ReleaseReason, TaskStatus, CONTRACT_VERSION,
@@ -1162,4 +1162,270 @@ fn test_negative_state_deadline_and_dispute_freeze_matrix() {
         fx.client.try_submit_work(&task3, &proof_b),
         Err(Ok(EscrowError::DeadlineExpired))
     );
+}
+
+mod fee_token {
+    use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
+
+    #[contracttype]
+    #[derive(Clone)]
+    enum Key {
+        Bal(Address),
+    }
+
+    #[contract]
+    pub struct FeeOnTransferToken;
+
+    #[contractimpl]
+    impl FeeOnTransferToken {
+        pub fn mint(env: Env, to: Address, amount: i128) {
+            let key = Key::Bal(to);
+            let cur: i128 = env.storage().instance().get(&key).unwrap_or(0);
+            env.storage().instance().set(&key, &(cur + amount));
+        }
+
+        pub fn balance(env: Env, id: Address) -> i128 {
+            env.storage().instance().get(&Key::Bal(id)).unwrap_or(0)
+        }
+
+        pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
+            from.require_auth();
+            let from_key = Key::Bal(from);
+            let to_key = Key::Bal(to);
+            let from_bal: i128 = env.storage().instance().get(&from_key).unwrap_or(0);
+            assert!(from_bal >= amount);
+            let fee = amount / 100;
+            let received = amount - fee;
+            let to_bal: i128 = env.storage().instance().get(&to_key).unwrap_or(0);
+            env.storage()
+                .instance()
+                .set(&from_key, &(from_bal - amount));
+            env.storage().instance().set(&to_key, &(to_bal + received));
+        }
+    }
+}
+
+mod cei_token {
+    use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
+
+    use crate::GigPayEscrowV2Client;
+
+    #[contracttype]
+    #[derive(Clone)]
+    enum Key {
+        Bal(Address),
+        Escrow,
+        Reenter,
+    }
+
+    #[contract]
+    pub struct CeiHookToken;
+
+    #[contractimpl]
+    impl CeiHookToken {
+        pub fn configure(env: Env, escrow: Address, reenter: bool) {
+            env.storage().instance().set(&Key::Escrow, &escrow);
+            env.storage().instance().set(&Key::Reenter, &reenter);
+        }
+
+        pub fn mint(env: Env, to: Address, amount: i128) {
+            let key = Key::Bal(to);
+            let cur: i128 = env.storage().instance().get(&key).unwrap_or(0);
+            env.storage().instance().set(&key, &(cur + amount));
+        }
+
+        pub fn balance(env: Env, id: Address) -> i128 {
+            env.storage().instance().get(&Key::Bal(id)).unwrap_or(0)
+        }
+
+        pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
+            from.require_auth();
+            let escrow: Address = env.storage().instance().get(&Key::Escrow).unwrap();
+            let reenter: bool = env.storage().instance().get(&Key::Reenter).unwrap_or(false);
+
+            if from == escrow && reenter {
+                GigPayEscrowV2Client::new(&env, &escrow).cancel_task(&1);
+            }
+
+            let from_key = Key::Bal(from);
+            let to_key = Key::Bal(to);
+            let from_bal: i128 = env.storage().instance().get(&from_key).unwrap_or(0);
+            let to_bal: i128 = env.storage().instance().get(&to_key).unwrap_or(0);
+            env.storage()
+                .instance()
+                .set(&from_key, &(from_bal - amount));
+            env.storage().instance().set(&to_key, &(to_bal + amount));
+        }
+    }
+}
+
+use cei_token::{CeiHookToken, CeiHookTokenClient};
+use fee_token::{FeeOnTransferToken, FeeOnTransferTokenClient};
+
+#[test]
+fn test_concurrent_multi_escrow_total_locked_solvency() {
+    let fx = TestFixture::new(true);
+    let a1 = 2_000_000_i128;
+    let a2 = 3_500_000_i128;
+    let a3 = 5_000_000_i128;
+
+    let t1 = fx.fund_default(a1);
+    assert_eq!(fx.token.balance(&fx.contract_id), a1);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), a1);
+
+    let t2 = fx.fund_default(a2);
+    assert_eq!(fx.token.balance(&fx.contract_id), a1 + a2);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), a1 + a2);
+
+    let t3 = fx.fund_default(a3);
+    assert_eq!(fx.token.balance(&fx.contract_id), a1 + a2 + a3);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), a1 + a2 + a3);
+
+    fx.client.cancel_task(&t1);
+    assert_eq!(fx.token.balance(&fx.contract_id), a2 + a3);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), a2 + a3);
+
+    fx.client.accept_task(&t2);
+    fx.client.submit_work(&t2, &fx.proof(9));
+    fx.client.approve_task(&t2, &Some(fx.proof(9)));
+    assert_eq!(fx.token.balance(&fx.contract_id), a3);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), a3);
+
+    fx.client.accept_task(&t3);
+    let dl3 = fx.client.get_task(&t3).delivery_deadline;
+    fx.env.ledger().with_mut(|li| li.timestamp = dl3 + 1);
+    fx.client.claim_delivery_timeout(&t3);
+    assert_eq!(fx.token.balance(&fx.contract_id), 0);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 0);
+}
+
+#[test]
+fn test_fee_on_transfer_token_rejected_with_full_rollback() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.timestamp = 1_700_000_000);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let fee_token_id = env.register(FeeOnTransferToken, ());
+    let fee_token = FeeOnTransferTokenClient::new(&env, &fee_token_id);
+    fee_token.mint(&alice, &50_000_000);
+
+    let mut allowed = Vec::new(&env);
+    allowed.push_back(fee_token_id.clone());
+    let escrow_id = env.register(GigPayEscrowV2, (None::<Address>, allowed, 1_000_000_i128));
+    let escrow = GigPayEscrowV2Client::new(&env, &escrow_id);
+
+    let now = env.ledger().timestamp();
+    let res = escrow.try_fund_task(
+        &alice,
+        &bob,
+        &fee_token_id,
+        &10_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MIN_ACCEPT_WINDOW_SECS + MIN_DELIVERY_WINDOW_SECS + 86_400),
+        &MIN_REVIEW_WINDOW_SECS,
+        &None,
+    );
+    assert_eq!(res, Err(Ok(EscrowError::UnsupportedTokenBehavior)));
+    assert_eq!(escrow.get_task_counter(), 0);
+    assert_eq!(escrow.get_total_locked(&fee_token_id), 0);
+    assert_eq!(escrow.try_get_task(&1), Err(Ok(EscrowError::TaskNotFound)));
+    assert_eq!(fee_token.balance(&escrow_id), 0);
+    assert_eq!(fee_token.balance(&alice), 50_000_000);
+}
+
+#[test]
+fn test_cei_effects_and_events_precede_token_transfer() {
+    let fx = TestFixture::new(true);
+    let task_id = fx.fund_default(5_000_000);
+
+    let fund_events = fx.env.events().all();
+    let escrow_idx = fund_events
+        .iter()
+        .position(|(addr, _, _)| addr == fx.contract_id)
+        .unwrap();
+    let token_idx = fund_events
+        .iter()
+        .position(|(addr, _, _)| addr == fx.token_id)
+        .unwrap();
+    assert!(escrow_idx < token_idx);
+
+    fx.client.cancel_task(&task_id);
+    let cancel_events = fx.env.events().all();
+    let escrow_idx = cancel_events
+        .iter()
+        .position(|(addr, _, _)| addr == fx.contract_id)
+        .unwrap();
+    let token_idx = cancel_events
+        .iter()
+        .position(|(addr, _, _)| addr == fx.token_id)
+        .unwrap();
+    assert!(escrow_idx < token_idx);
+    assert_eq!(fx.client.get_total_locked(&fx.token_id), 0);
+}
+
+#[test]
+#[should_panic]
+fn test_cei_reentrancy_into_escrow_traps() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.timestamp = 1_700_000_000);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let hook_token_id = env.register(CeiHookToken, ());
+    let hook_token = CeiHookTokenClient::new(&env, &hook_token_id);
+
+    let mut allowed = Vec::new(&env);
+    allowed.push_back(hook_token_id.clone());
+    let escrow_id = env.register(GigPayEscrowV2, (None::<Address>, allowed, 1_000_000_i128));
+    let escrow = GigPayEscrowV2Client::new(&env, &escrow_id);
+
+    hook_token.configure(&escrow_id, &true);
+    hook_token.mint(&alice, &20_000_000);
+
+    let now = env.ledger().timestamp();
+    let task_id = escrow.fund_task(
+        &alice,
+        &bob,
+        &hook_token_id,
+        &5_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MIN_ACCEPT_WINDOW_SECS + MIN_DELIVERY_WINDOW_SECS + 86_400),
+        &MIN_REVIEW_WINDOW_SECS,
+        &None,
+    );
+
+    escrow.cancel_task(&task_id);
+}
+
+#[test]
+fn test_dynamic_ttl_clamping_and_180_day_schedule() {
+    let fx = TestFixture::new(true);
+    fx.env.ledger().with_mut(|li| {
+        li.max_entry_ttl = 7 * LEDGERS_PER_DAY;
+    });
+
+    let now = fx.env.ledger().timestamp();
+    let one_day_ttl = required_active_task_ttl(now, now + 86_400 + MIN_REVIEW_WINDOW_SECS);
+    let max_horizon_ttl =
+        required_active_task_ttl(now, now + MAX_DELIVERY_WINDOW_SECS + MAX_REVIEW_WINDOW_SECS);
+    assert_eq!(one_day_ttl, MIN_ACTIVE_TASK_TTL);
+    assert!(max_horizon_ttl > ACTIVE_TASK_BUFFER_LEDGERS + MIN_ACTIVE_TASK_TTL);
+
+    let task_id = fx.client.fund_task(
+        &fx.alice,
+        &fx.bob,
+        &fx.token_id,
+        &2_000_000,
+        &(now + MIN_ACCEPT_WINDOW_SECS),
+        &(now + MAX_DELIVERY_WINDOW_SECS),
+        &MAX_REVIEW_WINDOW_SECS,
+        &None,
+    );
+    fx.client.accept_task(&task_id);
+    fx.client.submit_work(&task_id, &fx.proof(3));
+    fx.client.approve_task(&task_id, &Some(fx.proof(3)));
+    assert_eq!(fx.client.get_task(&task_id).status, TaskStatus::Released);
 }
