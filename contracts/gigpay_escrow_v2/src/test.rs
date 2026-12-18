@@ -114,8 +114,7 @@ fn assert_contract_event<T: TryFromVal<Env, Val> + PartialEq + core::fmt::Debug>
     let events = env.events().all();
     let found = events
         .iter()
-        .filter(|(addr, _, _)| addr == contract_id)
-        .last()
+        .rfind(|(addr, _, _)| addr == contract_id)
         .unwrap();
     assert_eq!(found.1, expected_topics);
     let decoded = T::try_from_val(env, &found.2).unwrap();
