@@ -1,8 +1,8 @@
 # GigPay Escrow Contract v2 Architecture and Security Specification
 
 > [!IMPORTANT]
-> Status: Proposed Specification (Not Implemented or Deployed).
-> This document defines the proposed architecture, on-chain state machine, security controls, and migration plan for GigPay Escrow Contract v2 and its supporting application changes. No v2 Soroban contract code has been implemented or deployed. Any contract implementation or deployment requires formal approval under a revised Statement of Work (SOW) and sign-off from the Chapter Lead. The live Testnet v1 contract (`CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`, `contracts/gigpay_escrow/src/lib.rs`, commit `ebb2a7a`) remains unchanged.
+> Status: Sprint 2 D1 Implementation In Progress (Testnet-Only; Not Yet Deployed).
+> `contracts/gigpay_escrow_v2/` implements the v2 Soroban contract (`soroban-sdk 22.0.8`, 25 exported WASM functions, 38 passing Rust tests including 300-escrow `persistent()` scale verification) under Sprint 2 Deliverable 1 (PR #7, PR #8, PR #9). Testnet deployment (PR #10) and frontend/wallet/RLS integration (D2–D3) are next. The live Testnet v1 contract (`CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`, `contracts/gigpay_escrow/src/lib.rs`, commit `ebb2a7a`) remains unchanged for existing v1 escrows.
 
 ---
 
@@ -225,7 +225,9 @@ pub struct Task {
     pub client_dispute_count: u32,
     pub freelancer_dispute_count: u32,
     pub proposal_nonce: u32,
-    pub proposal: Option<SettlementProposal>,
+    pub proposal_proposer: Option<Address>,
+    pub proposal_client_amt: Option<i128>,
+    pub proposal_fl_amt: Option<i128>,
     pub ruling_hash: Option<BytesN<32>>,
     pub client_payout: i128,
     pub freelancer_payout: i128,
@@ -719,7 +721,7 @@ Existing v1 escrows on `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3
 | **THREAT-07** RPC Latency / False Failure | Verified (backoff polling) | Typed `EscrowError` codes, 14-day guaranteed terminal TTL floor, `RestoreFootprintOp` support, and event-indexed state reconciliation. | RPC rate limits still require exponential backoff and idempotent retries. |
 | **THREAT-08** Database Tampering and Claim Spoofing | Partly Mitigated | On-chain `accept_task` requires `task.freelancer.require_auth()`; `verify-wallet-ownership` binds `profiles.verified_wallet_address`; v2 `public.tasks` status writes restricted to `service_role` (`sync-escrow-state` / indexer); permissive `SELECT` policies removed from `tasks` and `profiles`. | Service-role credentials remain privileged and require MFA and audit logging. |
 | **THREAT-09** Dispute Freeze Bypass | OPEN | `raise_dispute` sets `TaskStatus::Disputed` on-chain; `approve_task`, `claim_delivery_timeout`, `claim_review_timeout`, and `submit_work` return `TaskDisputed` even when invoked via CLI or Stellar Lab; split per-party dispute quotas and preserved `remaining_review_secs` prevent cycling exploits. | In `arbitrator: None` mode, mutual refusal to settle keeps tokens locked until parties agree (intentional non-custodial tradeoff). |
-| **THREAT-10** Silent Practice-Wallet Signing and Pool Key | OPEN | Single `signXdrWithPracticeWallet` chokepoint with XDR confirmation modal, encrypted key export, and hardened Testnet pool (confirmed email + ownership proof + channel accounts + timeout tx verification); practice wallets and pool removed completely on Mainnet. | Compromised web origin can still compromise Testnet browser keys; Mainnet ban enforces safety boundary. |
+| **THREAT-10** Silent Practice-Wallet Signing and Pool Key | OPEN | Single `signXdrWithPracticeWallet` chokepoint with XDR confirmation modal, encrypted key export, and **0 server keys** (Sprint 2 D2 removes `fund-practice-wallet` and `gigpay_testnet_pool_secret`, using Varial / Wallets Kit + public Testnet Friendbot); practice wallets removed completely on Mainnet. | Compromised web origin can still compromise Testnet browser keys; Mainnet ban enforces safety boundary. |
 
 ---
 
@@ -741,7 +743,7 @@ Existing v1 escrows on `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3
 
 - [ ] Dual-contract frontend tests (Vitest + RTL) verifying `KNOWN_CONTRACTS` routing, `taskLifecycle.js` rank-3 terminal merges, string/BigInt `u64`/`i128` serialization, `SigningConfirmationModal` coverage across all transaction types, and `RestoreFootprintOp` handling.
 - [ ] PostgreSQL migration and RLS tests (`npm run test:db`) verifying both permissive `tasks` `SELECT` policies and public `profiles` `SELECT` are dropped, `public.escrow_events` rejects `anon`/`authenticated` writes, authenticated users cannot mutate v2 on-chain status columns, v1 `Available` coexistence holds, and `get_public_verification_ledger` returns paginated sanitized rows to `anon`.
-- [ ] `fund-practice-wallet` unit tests covering Horizon timeout tx verification (never releasing claim on landed/indeterminate tx), email-confirmed + ownership-proof gating, channel-account leasing, dynamic fee clamping, and origin allowlist with `Vary: Origin`.
+- [ ] D2 zero-server-key verification tests confirming `fund-practice-wallet` and `gigpay_testnet_pool_secret` are completely removed, practice wallets default to `sessionStorage` with encrypted JSON export, and `isEphemeralSignerAllowed()` fails closed on `PUBLIC`.
 - [ ] Local Stellar Quickstart end-to-end tests exercising `__constructor`, every v2 entrypoint, `sync-escrow-state`, and event indexer cursor advancement across quiet periods and pagination.
 - [ ] Reproducible WASM build verification recording SHA-256 WASM hash, source commit hash, `deploy_ledger`, and multisig `admin` address in `deployments/testnet-v2.json`.
 - [ ] Independent third-party smart-contract and application security audit completed with all high/critical findings resolved (mandatory before any Stellar Mainnet deployment; outside Testnet pilot SOW scope).
