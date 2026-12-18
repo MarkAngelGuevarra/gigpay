@@ -42,6 +42,21 @@ pub fn required_active_task_ttl(now: u64, end_timestamp: u64) -> u32 {
         .max(MIN_ACTIVE_TASK_TTL)
 }
 
+pub fn touch_active_task_ttl(env: &Env, task_id: u64, threshold: u32, target: u32) {
+    extend_instance_clamped(env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+    extend_task_clamped(env, &DataKey::Task(task_id), threshold, target);
+}
+
+pub fn touch_terminal_task_ttl(env: &Env, task_id: u64) {
+    extend_instance_clamped(env, INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+    extend_task_clamped(
+        env,
+        &DataKey::Task(task_id),
+        TERMINAL_TASK_TTL_FLOOR,
+        TERMINAL_TASK_TTL_FLOOR,
+    );
+}
+
 pub fn get_config(env: &Env) -> Result<ContractConfig, EscrowError> {
     env.storage()
         .instance()
