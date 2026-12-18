@@ -10,19 +10,22 @@ pub mod events;
 pub mod storage;
 pub mod types;
 
-use soroban_sdk::{contract, contractimpl, token, Address, Env, Vec};
+use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
 
 use crate::errors::EscrowError;
-use crate::events::{TaskAcceptedEvent, TaskFundedEvent, TaskRefundedEvent};
+use crate::events::{
+    TaskAcceptedEvent, TaskFundedEvent, TaskRefundedEvent, TaskReleasedEvent, TaskSubmittedEvent,
+};
 use crate::storage::{
     extend_instance_clamped, required_active_task_ttl, touch_active_task_ttl,
     touch_terminal_task_ttl, ACTIVE_TASK_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO,
     INSTANCE_TTL_THRESHOLD,
 };
 use crate::types::{
-    ContractConfig, RefundReason, Task, TaskStatus, CONTRACT_VERSION, MAX_ACCEPT_WINDOW_SECS,
-    MAX_ALLOWED_TOKENS, MAX_DELIVERY_WINDOW_SECS, MAX_REVIEW_WINDOW_SECS, MAX_TASK_ID,
-    MIN_ACCEPT_WINDOW_SECS, MIN_DELIVERY_WINDOW_SECS, MIN_REVIEW_WINDOW_SECS,
+    ContractConfig, RefundReason, ReleaseReason, Task, TaskStatus, CONTRACT_VERSION,
+    MAX_ACCEPT_WINDOW_SECS, MAX_ALLOWED_TOKENS, MAX_DELIVERY_WINDOW_SECS, MAX_PROOF_REVISIONS,
+    MAX_REVIEW_WINDOW_SECS, MAX_TASK_ID, MIN_ACCEPT_WINDOW_SECS, MIN_DELIVERY_WINDOW_SECS,
+    MIN_REVIEW_WINDOW_SECS,
 };
 
 #[contract]
@@ -221,26 +224,7 @@ impl GigPayEscrowV2 {
         task.client.require_auth();
 
         let now = env.ledger().timestamp();
-        task.status = TaskStatus::Refunded;
-        task.settled_at = Some(now);
-        storage::set_task(&env, &task);
-        storage::sub_total_locked(&env, &task.token, task.amount)?;
-        touch_terminal_task_ttl(&env, task_id);
-
-        events::publish_refunded(
-            &env,
-            task_id,
-            TaskRefundedEvent {
-                reason: RefundReason::Cancelled,
-                client: task.client.clone(),
-                amount: task.amount,
-                settled_at: now,
-            },
-        );
-
-        let self_addr = env.current_contract_address();
-        token::Client::new(&env, &task.token).transfer(&self_addr, &task.client, &task.amount);
-        Ok(())
+        finalize_refund(&env, &mut task, RefundReason::Cancelled, now)
     }
 
     pub fn accept_task(env: Env, task_id: u64) -> Result<(), EscrowError> {
@@ -279,6 +263,127 @@ impl GigPayEscrowV2 {
         Ok(())
     }
 
+    pub fn submit_work(env: Env, task_id: u64, proof_hash: BytesN<32>) -> Result<(), EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status == TaskStatus::Disputed {
+            return Err(EscrowError::TaskDisputed);
+        }
+        if task.status != TaskStatus::Accepted && task.status != TaskStatus::Submitted {
+            return Err(EscrowError::InvalidState);
+        }
+        if storage::is_zero_hash(&proof_hash) {
+            return Err(EscrowError::EmptyHash);
+        }
+
+        let now = env.ledger().timestamp();
+        if task.status == TaskStatus::Accepted {
+            if now > task.delivery_deadline {
+                return Err(EscrowError::DeadlineExpired);
+            }
+        } else {
+            let review_deadline = task.review_deadline.ok_or(EscrowError::InvalidState)?;
+            if now > review_deadline {
+                return Err(EscrowError::DeadlineExpired);
+            }
+            if task.revision_count >= MAX_PROOF_REVISIONS {
+                return Err(EscrowError::MaxRevisionsReached);
+            }
+        }
+
+        task.freelancer.require_auth();
+
+        let next_revision = task
+            .revision_count
+            .checked_add(1)
+            .ok_or(EscrowError::MaxRevisionsReached)?;
+        let review_deadline = now.saturating_add(task.review_window_secs);
+
+        task.revision_count = next_revision;
+        task.proof_hash = Some(proof_hash.clone());
+        task.submitted_at = Some(now);
+        task.review_deadline = Some(review_deadline);
+        task.status = TaskStatus::Submitted;
+        storage::set_task(&env, &task);
+
+        let active_ttl = required_active_task_ttl(now, review_deadline);
+        touch_active_task_ttl(&env, task_id, active_ttl, active_ttl);
+
+        events::publish_submitted(
+            &env,
+            task_id,
+            TaskSubmittedEvent {
+                freelancer: task.freelancer.clone(),
+                proof_hash,
+                revision_count: next_revision,
+                submitted_at: now,
+                review_deadline,
+            },
+        );
+
+        Ok(())
+    }
+
+    pub fn approve_task(
+        env: Env,
+        task_id: u64,
+        expected_proof_hash: Option<BytesN<32>>,
+    ) -> Result<(), EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status == TaskStatus::Disputed {
+            return Err(EscrowError::TaskDisputed);
+        }
+        if task.status != TaskStatus::Accepted && task.status != TaskStatus::Submitted {
+            return Err(EscrowError::InvalidState);
+        }
+        if expected_proof_hash.is_some() && task.proof_hash != expected_proof_hash {
+            return Err(EscrowError::ProofHashMismatch);
+        }
+
+        task.client.require_auth();
+
+        let now = env.ledger().timestamp();
+        finalize_release(&env, &mut task, ReleaseReason::ClientApproved, now)
+    }
+
+    pub fn claim_delivery_timeout(env: Env, task_id: u64) -> Result<(), EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status == TaskStatus::Disputed {
+            return Err(EscrowError::TaskDisputed);
+        }
+        if task.status != TaskStatus::Accepted {
+            return Err(EscrowError::InvalidState);
+        }
+
+        let now = env.ledger().timestamp();
+        if now <= task.delivery_deadline {
+            return Err(EscrowError::DeadlineNotReached);
+        }
+
+        task.client.require_auth();
+
+        finalize_refund(&env, &mut task, RefundReason::DeliveryTimeout, now)
+    }
+
+    pub fn claim_review_timeout(env: Env, task_id: u64) -> Result<(), EscrowError> {
+        let mut task = storage::get_task(&env, task_id)?;
+        if task.status == TaskStatus::Disputed {
+            return Err(EscrowError::TaskDisputed);
+        }
+        if task.status != TaskStatus::Submitted {
+            return Err(EscrowError::InvalidState);
+        }
+
+        let review_deadline = task.review_deadline.ok_or(EscrowError::InvalidState)?;
+        let now = env.ledger().timestamp();
+        if now <= review_deadline {
+            return Err(EscrowError::DeadlineNotReached);
+        }
+
+        task.freelancer.require_auth();
+
+        finalize_release(&env, &mut task, ReleaseReason::ReviewTimeout, now)
+    }
+
     pub fn get_config(env: Env) -> Result<ContractConfig, EscrowError> {
         storage::get_config(&env)
     }
@@ -294,6 +399,65 @@ impl GigPayEscrowV2 {
     pub fn get_task(env: Env, task_id: u64) -> Result<Task, EscrowError> {
         storage::get_task(&env, task_id)
     }
+}
+
+fn finalize_release(
+    env: &Env,
+    task: &mut Task,
+    reason: ReleaseReason,
+    now: u64,
+) -> Result<(), EscrowError> {
+    let proof_hash = task.proof_hash.clone();
+    task.status = TaskStatus::Released;
+    task.settled_at = Some(now);
+    task.remaining_review_secs = None;
+    storage::set_task(env, task);
+    storage::sub_total_locked(env, &task.token, task.amount)?;
+    touch_terminal_task_ttl(env, task.id);
+
+    events::publish_released(
+        env,
+        task.id,
+        TaskReleasedEvent {
+            reason,
+            freelancer: task.freelancer.clone(),
+            amount: task.amount,
+            proof_hash,
+            settled_at: now,
+        },
+    );
+
+    let self_addr = env.current_contract_address();
+    token::Client::new(env, &task.token).transfer(&self_addr, &task.freelancer, &task.amount);
+    Ok(())
+}
+
+fn finalize_refund(
+    env: &Env,
+    task: &mut Task,
+    reason: RefundReason,
+    now: u64,
+) -> Result<(), EscrowError> {
+    task.status = TaskStatus::Refunded;
+    task.settled_at = Some(now);
+    storage::set_task(env, task);
+    storage::sub_total_locked(env, &task.token, task.amount)?;
+    touch_terminal_task_ttl(env, task.id);
+
+    events::publish_refunded(
+        env,
+        task.id,
+        TaskRefundedEvent {
+            reason,
+            client: task.client.clone(),
+            amount: task.amount,
+            settled_at: now,
+        },
+    );
+
+    let self_addr = env.current_contract_address();
+    token::Client::new(env, &task.token).transfer(&self_addr, &task.client, &task.amount);
+    Ok(())
 }
 
 #[cfg(test)]
