@@ -1,0 +1,63 @@
+{
+  "network": "testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "sorobanRpc": "https://soroban-testnet.stellar.org",
+  "contractName": "gigpay-escrow-v2",
+  "contractSource": "contracts/gigpay_escrow_v2/src/lib.rs",
+  "contractId": "CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB",
+  "wasmHash": "1541df04298106f9866a261a7d5ced582eab1b16408b5851d0c2e429b7659908",
+  "wasmSizeBytes": 27070,
+  "uploadTxHash": "d91d6a6def443490c2dfb38c606c3e3800edaa6c1fad490bca8620fe3378ab21",
+  "deployTxHash": "20716ed8ff87e0803d62c0d97ec5a8ee167808c739aeb354510ed7f45cea9f86",
+  "deployLedger": 6325317,
+  "sourceCommit": "156bd2db48b4c583e1f815449bb724ba1830b3df",
+  "xlmSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "deployer": "GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS",
+  "admin": null,
+  "minEscrowAmount": "1000000",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB",
+  "stellarLab": "https://lab.stellar.org/r/testnet/contract/CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB",
+  "teamTestWallets": {
+    "deployer": "GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS",
+    "client": "GAXX2PXI2HLKSOULUQGADC5II24UW3IRKSL65UWROLIWIBQSHMZVBAYG",
+    "freelancer": "GAPQPUY2J6W4VL5G2F4OL7NF2WO3UPAE4TKZOYPW5FQDB22XRIZUUQBI"
+  },
+  "proofTransactions": {
+    "flow1_client_approved_release": {
+      "taskId": 1,
+      "finalStatus": "Released",
+      "fundTx": "76ae834f06cd4e30022b8a87b1dfc383027719e0a0cf280e766a4d5eebb1d21c",
+      "acceptTx": "487575031634fa58d3593044c2d9c1390d3fdba040f61057d54b0cfdf863fc8c",
+      "submitTx": "7def21eeb5394e875df92faeb8e18b423cbd3510067580308c64f5014d2e315c",
+      "approveTx": "e3f6e280657604de779f110b0287d421609e64ff871dbba0a4e8c896121299e0"
+    },
+    "flow2_client_cancel_before_accept": {
+      "taskId": 2,
+      "finalStatus": "Refunded",
+      "fundTx": "a007ffec00d1a36fc8218d789f78127b4dac484713e80ccdf3a0a4bd08ed1b5e",
+      "cancelTx": "9067123ab9ee1648769a8d0a5879679816118861de3c0abe533db462a5ba404e"
+    },
+    "flow3_dispute_freeze_mutual_split_pull_claim": {
+      "taskId": 3,
+      "finalStatus": "Settled",
+      "totalLockedAfter": "0",
+      "fundTx": "a7dd92e288908e1b4c11315c7527d4ec48890229ca982a400f775579889f96a4",
+      "acceptTx": "592b2ee68bd9265fbe2062fa146a532820a5d6da9b394d0567e049c37e84b859",
+      "raiseDisputeTx": "bfce4801d99c719e810c2bdf2903c684409e2a370ead386f408cf8df5a5a3c70",
+      "blockedApproveSimulationError": "Error(Contract, #20)",
+      "proposeSettlementTx": "d9fbb6291a190f78bd764c7ceff420d98acb04db8098c3fc6d15f441a86c45e8",
+      "acceptSettlementTx": "e8b3326b6ecc8a7a9f2d1b0ce69b4b69d7029543724f76bfa3b7d2a149d4a9d0",
+      "claimPayoutClientTx": "b8e4a8da98b37908367f0a063f1ee79157945313c030f2a262286b4d4d245589",
+      "claimPayoutFreelancerTx": "392850a3b3592e270a3ec7ae3b7209be2418bdb481bfd1295bf93f2295438b24"
+    },
+    "flow4_voluntary_freelancer_refund_pull_claim": {
+      "taskId": 4,
+      "finalStatus": "Settled",
+      "totalLockedAfter": "0",
+      "fundTx": "8e81c6ee09764a120e1fc01a9fb40f454ab205f6944a5c4f22257c54ca1ad05e",
+      "acceptTx": "050029765e9711ff41648f5beafa84bdd2dcb6dbc612316b91ab1c8f3e7a31ca",
+      "refundByFreelancerTx": "597f7f2b3101bb277f9287c25366446ba39852894c51fb467d64fd1964935a63",
+      "claimPayoutClientTx": "b42092f19ba66426d8fd89df4a3e4aa27d4fb9bcb7ca221aeaefee50c77e33a0"
+    }
+  }
+}

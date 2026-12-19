@@ -1,10 +1,50 @@
 # 🚀 GigPay Deployed Soroban Smart Contract
 
-Where the **GigPay Soroban escrow contract** is deployed on Stellar Testnet (not mainnet), and how to check it yourself. A machine-readable copy of these details is in [deployments/testnet.json](deployments/testnet.json).
+Where the **GigPay Soroban escrow contracts** are deployed on Stellar Testnet (not mainnet), and how to check them yourself. Machine-readable copies of these details are in [deployments/testnet-v2.json](deployments/testnet-v2.json) (v2) and [deployments/testnet.json](deployments/testnet.json) (v1).
 
-## 📍 Live Deployment Verification
+## 📍 Escrow v2 — Stellar Testnet Deployment (D1)
+- **Contract Address (ID):** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`
+- **Status:** deployed on Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim). Frontend wiring (`gigpay.tech`) is pending Sprint 2 D2/D3; live `gigpay.tech` still points to v1 below.
+- **Network:** Stellar Testnet (`Test SDF Network ; September 2015`)
+- **WASM Hash (SHA-256):** `1541df04298106f9866a261a7d5ced582eab1b16408b5851d0c2e429b7659908` (`27,070` bytes optimized)
+- **Deployer Account:** `GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS` (`v2-deployer`, Testnet only)
+- **Admin:** `null` (immutable; no admin key)
+- **Allowed Tokens / Min Escrow:** native XLM SAC (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`), `min_escrow_amount = 1000000` (0.1 XLM)
+- **Source:** `contracts/gigpay_escrow_v2/src/lib.rs`, built from commit `156bd2db48b4c583e1f815449bb724ba1830b3df`.
+- **Upload Transaction:** [`d91d6a6d...`](https://stellar.expert/explorer/testnet/tx/d91d6a6def443490c2dfb38c606c3e3800edaa6c1fad490bca8620fe3378ab21)
+- **Deployment Transaction:** [`20716ed8...`](https://stellar.expert/explorer/testnet/tx/20716ed8ff87e0803d62c0d97ec5a8ee167808c739aeb354510ed7f45cea9f86) (ledger `6325317`)
+- **Explorer Verification Link:** [Stellar Expert Testnet Explorer (v2)](https://stellar.expert/explorer/testnet/contract/CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB)
+- **Stellar Lab Verification:** [Stellar Lab Contract (v2)](https://lab.stellar.org/r/testnet/contract/CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB)
+- **TypeScript Bindings:** `contracts/gigpay_escrow_v2/bindings/`
+
+### Escrow v2 On-Chain Proof Flows (Team Testnet Wallets)
+Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` freelancer); full JSON in [deployments/testnet-v2.json](deployments/testnet-v2.json):
+1. **Flow 1 — Client Approved Release (Task #1 -> `Released`):**
+   - `fund_task`: [`76ae834f...`](https://stellar.expert/explorer/testnet/tx/76ae834f06cd4e30022b8a87b1dfc383027719e0a0cf280e766a4d5eebb1d21c)
+   - `accept_task`: [`48757503...`](https://stellar.expert/explorer/testnet/tx/487575031634fa58d3593044c2d9c1390d3fdba040f61057d54b0cfdf863fc8c)
+   - `submit_work`: [`7def21ee...`](https://stellar.expert/explorer/testnet/tx/7def21eeb5394e875df92faeb8e18b423cbd3510067580308c64f5014d2e315c)
+   - `approve_task`: [`e3f6e280...`](https://stellar.expert/explorer/testnet/tx/e3f6e280657604de779f110b0287d421609e64ff871dbba0a4e8c896121299e0)
+2. **Flow 2 — Client Cancel Before Accept (Task #2 -> `Refunded`):**
+   - `fund_task`: [`a007ffec...`](https://stellar.expert/explorer/testnet/tx/a007ffec00d1a36fc8218d789f78127b4dac484713e80ccdf3a0a4bd08ed1b5e)
+   - `cancel_task`: [`9067123a...`](https://stellar.expert/explorer/testnet/tx/9067123ab9ee1648769a8d0a5879679816118861de3c0abe533db462a5ba404e)
+3. **Flow 3 — Dispute Freeze + Blocked Release + Mutual Split + Pull-Claim (Task #3 -> `Settled`, `TotalLocked = 0`):**
+   - `fund_task`: [`a7dd92e2...`](https://stellar.expert/explorer/testnet/tx/a7dd92e288908e1b4c11315c7527d4ec48890229ca982a400f775579889f96a4)
+   - `accept_task`: [`592b2ee6...`](https://stellar.expert/explorer/testnet/tx/592b2ee68bd9265fbe2062fa146a532820a5d6da9b394d0567e049c37e84b859)
+   - `raise_dispute`: [`bfce4801...`](https://stellar.expert/explorer/testnet/tx/bfce4801d99c719e810c2bdf2903c684409e2a370ead386f408cf8df5a5a3c70)
+   - `approve_task` while disputed (`--send=no` simulation): rejected with `Error(Contract, #20)` (`TaskDisputed`)
+   - `propose_settlement`: [`d9fbb629...`](https://stellar.expert/explorer/testnet/tx/d9fbb6291a190f78bd764c7ceff420d98acb04db8098c3fc6d15f441a86c45e8)
+   - `accept_settlement`: [`e8b3326b...`](https://stellar.expert/explorer/testnet/tx/e8b3326b6ecc8a7a9f2d1b0ce69b4b69d7029543724f76bfa3b7d2a149d4a9d0)
+   - `claim_payout` (client): [`b8e4a8da...`](https://stellar.expert/explorer/testnet/tx/b8e4a8da98b37908367f0a063f1ee79157945313c030f2a262286b4d4d245589)
+   - `claim_payout` (freelancer): [`392850a3...`](https://stellar.expert/explorer/testnet/tx/392850a3b3592e270a3ec7ae3b7209be2418bdb481bfd1295bf93f2295438b24)
+4. **Flow 4 — Voluntary Freelancer Refund + Pull-Claim (Task #4 -> `Settled`, `TotalLocked = 0`):**
+   - `fund_task`: [`8e81c6ee...`](https://stellar.expert/explorer/testnet/tx/8e81c6ee09764a120e1fc01a9fb40f454ab205f6944a5c4f22257c54ca1ad05e)
+   - `accept_task`: [`05002976...`](https://stellar.expert/explorer/testnet/tx/050029765e9711ff41648f5beafa84bdd2dcb6dbc612316b91ab1c8f3e7a31ca)
+   - `refund_by_freelancer`: [`597f7f2b...`](https://stellar.expert/explorer/testnet/tx/597f7f2b3101bb277f9287c25366446ba39852894c51fb467d64fd1964935a63)
+   - `claim_payout` (client): [`b42092f1...`](https://stellar.expert/explorer/testnet/tx/b42092f19ba66426d8fd89df4a3e4aa27d4fb9bcb7ca221aeaefee50c77e33a0)
+
+## 📍 Escrow v1 — Kept for Existing Payments Only
 - **Contract Address (ID):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
-- **Status:** active. This is GigPay's only active contract; the app and every GigPay number use it. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
+- **Status:** kept for existing payments only (currently still referenced by live `gigpay.tech` until frontend v2 integration lands in Sprint 2 D2/D3). Historical metrics in `EVIDENCE_TABLE.md` and `METRICS.md` use this contract. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
 - **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 - **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
 - **Deployer Account:** `GBUGBTYQ2U6MRYE3JN4Q4S2NVT2CBJNTMHOV2IWDIZ7HRFBLFI6UYG4E`
@@ -21,7 +61,8 @@ Where the **GigPay Soroban escrow contract** is deployed on Stellar Testnet (not
 
 ## Contract lifetime and capacity
 - **Storage lifetime (TTL):** the contract's instance and Wasm code were extended on Nov 5, 2026 to the network maximum (~180 days, until about **May 4, 2027**), [tx b408effa…](https://stellar.expert/explorer/testnet/tx/b408effa5a8a02e99a810a95f6b2311039ba740343e8fa96cb9b8dfc8d71bc7f). Check or renew with `node scripts/extend_contract_ttl.mjs` (dry run by default; `--submit` to extend).
-- **Capacity:** all escrows live in one instance-storage entry (14,676 bytes for 46 escrows on Nov 6, 2026; the network limit is 65,536 bytes), leaving room for roughly 205 escrows in total. With 178 escrows on Dec 1, 2026 (no new escrows since Nov 20, 2026), that is roughly 25 more. The planned GigPay Escrow v2 ([docs/CONTRACT_V2_SPEC.md](docs/CONTRACT_V2_SPEC.md), not implemented yet) gives each escrow its own storage, which removes this limit.
+- **Capacity:** all v1 escrows live in one instance-storage entry (14,676 bytes for 46 escrows on Nov 6, 2026; the network limit is 65,536 bytes), leaving room for roughly 205 escrows in total. With 178 escrows on Dec 1, 2026 (no new escrows since Nov 20, 2026), that is roughly 25 more.
+- **Update, Dec 19, 2026:** GigPay Escrow v2 (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`) is now deployed on Stellar Testnet (`contracts/gigpay_escrow_v2/`) with per-task persistent storage, removing the v1 instance-storage capacity limit.
 
 ## Deprecated contracts
 These are no longer used by the app and are not counted in any GigPay number.
@@ -30,4 +71,4 @@ These are no longer used by the app and are not counted in any GigPay number.
 |---|---|---|---|
 | [`CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH`](https://stellar.expert/explorer/testnet/contract/CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH) | Stellar Testnet | Deprecated | July 2026 hackathon prototype. The app switched to `CAUU2O5Z…7RD3` on Sep 20, 2026. Stellar Expert shows no calls to it (checked Dec 1, 2026). |
 
-When GigPay Escrow v2 is deployed, its address will be added here and in the README, and v1 (`CAUU2O5Z…7RD3`) will be marked as kept for existing escrows only.
+v1 (`CAUU2O5Z…7RD3`) is kept for existing payments only while v2 (`CATD5OZ…EUPB`) is wired into the frontend in Sprint 2 D2/D3.
