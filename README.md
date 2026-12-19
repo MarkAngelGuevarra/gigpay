@@ -7,9 +7,11 @@
 ![Tests](https://img.shields.io/badge/npm%20test-91%2F91%20%2B%2053%20Vitest-brightgreen)
 
 **Stellar Philippines Instawards:** Sprint 1 completed. The Sprint 2 proposal was not approved (Nov 18, 2026); a revised, technical-only SOW is pending.  
+**Update, Dec 19, 2026:** Sprint 2 Deliverable D1 (Escrow v2 smart contract) is implemented and deployed on Stellar Testnet (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`) with 4 on-chain proof flows verified; frontend wiring (D2/D3) is pending, so live `gigpay.tech` still uses v1 (`CAUU2O5Z...7RD3`).  
 **Track:** Milestone escrow on Stellar Testnet for Filipino freelancers  
 **Live app (Stellar Testnet):** [https://gigpay.tech](https://gigpay.tech)  
-**Contract ID:** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
+**Escrow v2 Contract ID (Testnet, D1):** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`  
+**Escrow v1 Contract ID (kept for existing payments / live `gigpay.tech`):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
 
 ## Testnet honesty and known limits
 - **Stellar Testnet only.** Everything uses practice money (Testnet XLM, no cash value). There is no mainnet deployment and no bank, GCash or fiat withdrawal.
@@ -108,16 +110,27 @@ Standalone suites (all run offline by default via `node <file>`; pass `--live` t
 
 ---
 
-## 🔗 Deployed Smart Contract (Stellar Testnet)
+## 🔗 Deployed Smart Contracts (Stellar Testnet)
 
-### ✅ Active contract (the only one GigPay uses)
+### 🚀 Escrow v2 (Deployed on Testnet — Sprint 2 D1)
 
-* **Status:** ACTIVE. gigpay.tech and every escrow counted in [EVIDENCE_TABLE.md](EVIDENCE_TABLE.md) use this contract.
+* **Status:** DEPLOYED ON TESTNET (verified with 4 team-wallet proof flows; frontend wiring to `gigpay.tech` is pending Sprint 2 D2/D3).
+* **Contract ID:** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`
+* **Network:** Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim)
+* **WASM Hash (SHA-256):** `1541df04298106f9866a261a7d5ced582eab1b16408b5851d0c2e429b7659908` (`27,070` bytes optimized)
+* **Deployer Account:** `GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS` (`v2-deployer`, Testnet only; `admin: null`)
+* **Deploy TX / Ledger:** [`20716ed8...`](https://stellar.expert/explorer/testnet/tx/20716ed8ff87e0803d62c0d97ec5a8ee167808c739aeb354510ed7f45cea9f86) (ledger `6325317`)
+* **Stellar-Expert Explorer Link:** [Verify v2 on Stellar Expert (Testnet)](https://stellar.expert/explorer/testnet/contract/CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB)
+* **Deployment & Proof Flow Record:** [deployments/testnet-v2.json](deployments/testnet-v2.json) (Flow 1 `approve_task` [`e3f6e280...`](https://stellar.expert/explorer/testnet/tx/e3f6e280657604de779f110b0287d421609e64ff871dbba0a4e8c896121299e0), Flow 2 `cancel_task` [`9067123a...`](https://stellar.expert/explorer/testnet/tx/9067123ab9ee1648769a8d0a5879679816118861de3c0abe533db462a5ba404e), Flow 3 `raise_dispute` [`bfce4801...`](https://stellar.expert/explorer/testnet/tx/bfce4801d99c719e810c2bdf2903c684409e2a370ead386f408cf8df5a5a3c70) + blocked `approve_task` `Error(Contract, #20)` + `accept_settlement` [`e8b3326b...`](https://stellar.expert/explorer/testnet/tx/e8b3326b6ecc8a7a9f2d1b0ce69b4b69d7029543724f76bfa3b7d2a149d4a9d0) + `claim_payout`, Flow 4 `refund_by_freelancer` [`597f7f2b...`](https://stellar.expert/explorer/testnet/tx/597f7f2b3101bb277f9287c25366446ba39852894c51fb467d64fd1964935a63) + `claim_payout`).
+
+### 📦 Escrow v1 (Kept for existing payments only)
+
+* **Status:** KEPT FOR EXISTING PAYMENTS ONLY. Live `gigpay.tech` and every historical escrow counted in [EVIDENCE_TABLE.md](EVIDENCE_TABLE.md) still use this contract until D2/D3 frontend wiring lands.
 * **Contract ID:** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
 * **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 * **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
 * **Deployer Account:** `GBUGBTYQ2U6MRYE3JN4Q4S2NVT2CBJNTMHOV2IWDIZ7HRFBLFI6UYG4E`
-* **Stellar-Expert Explorer Link:** [Verify on Stellar Expert (Testnet)](https://stellar.expert/explorer/testnet/contract/CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3)
+* **Stellar-Expert Explorer Link:** [Verify v1 on Stellar Expert (Testnet)](https://stellar.expert/explorer/testnet/contract/CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3)
 * **Deployment record:** [deployments/testnet.json](deployments/testnet.json)
 
 ### ⚠️ Deprecated contracts (no longer in use)
