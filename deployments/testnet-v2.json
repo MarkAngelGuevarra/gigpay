@@ -62,14 +62,13 @@
     },
     "flow5_delivery_timeout_refund": {
       "taskId": 5,
-      "currentStatus": "Accepted",
       "finalStatus": "Refunded",
-      "pendingMaturity": true,
       "maturesAfterUnix": 1797829979,
       "maturesAfterUtc": "2026-12-21T05:12:59Z",
       "fundTx": "02c91adc6e6b6c2abde65b3b1ade14e6e5ab5578d35ce8c0969a963f7ea09a8f",
       "acceptTx": "6712642b88bc148a8db613399749c8902d4dc4757127916205ebd0e10df82d65",
-      "earlyClaimSimulationError": "Error(Contract, #22)"
+      "earlyClaimSimulationError": "Error(Contract, #22)",
+      "claimDeliveryTimeoutTx": "71b9daa06608e51590a51509436a5761793014d9c8c731f8f36906d3b0c5adca"
     },
     "flow6_review_timeout_release": {
       "taskId": 6,

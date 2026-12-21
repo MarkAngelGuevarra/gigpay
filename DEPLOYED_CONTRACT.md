@@ -41,11 +41,11 @@ Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` 
    - `accept_task`: [`05002976...`](https://stellar.expert/explorer/testnet/tx/050029765e9711ff41648f5beafa84bdd2dcb6dbc612316b91ab1c8f3e7a31ca)
    - `refund_by_freelancer`: [`597f7f2b...`](https://stellar.expert/explorer/testnet/tx/597f7f2b3101bb277f9287c25366446ba39852894c51fb467d64fd1964935a63)
    - `claim_payout` (client): [`b42092f1...`](https://stellar.expert/explorer/testnet/tx/b42092f19ba66426d8fd89df4a3e4aa27d4fb9bcb7ca221aeaefee50c77e33a0)
-5. **Flow 5 — Delivery Timeout Refund (Task #5 -> `Refunded`; matures `2026-12-21T05:12:59Z`):**
+5. **Flow 5 — Delivery Timeout Refund (Task #5 -> `Refunded`):**
    - `fund_task`: [`02c91adc...`](https://stellar.expert/explorer/testnet/tx/02c91adc6e6b6c2abde65b3b1ade14e6e5ab5578d35ce8c0969a963f7ea09a8f)
    - `accept_task`: [`6712642b...`](https://stellar.expert/explorer/testnet/tx/6712642b88bc148a8db613399749c8902d4dc4757127916205ebd0e10df82d65)
    - Early `claim_delivery_timeout` (`--send=no` simulation): rejected with `Error(Contract, #22)` (`DeadlineNotReached`)
-   - `claim_delivery_timeout`: pending `delivery_deadline` (`1797829979`)
+   - `claim_delivery_timeout` (after `1797829979` / `2026-12-21T05:12:59Z`): [`71b9daa0...`](https://stellar.expert/explorer/testnet/tx/71b9daa06608e51590a51509436a5761793014d9c8c731f8f36906d3b0c5adca) -> `Refunded` (`1,000,000` stroops returned to client)
 6. **Flow 6 — 72h Review Timeout Auto-Release (Task #6 -> `Released`; matures `2026-12-24T03:12:06Z`):**
    - `fund_task`: [`1c9b539d...`](https://stellar.expert/explorer/testnet/tx/1c9b539ddb12e005016102ca6c39f8c00620154a0850137fb770c4421e9895b1)
    - `accept_task`: [`51c6444f...`](https://stellar.expert/explorer/testnet/tx/51c6444f2dd014dc874003997d006eef9d89cfdc75f552a31880f230e6d608ff)
