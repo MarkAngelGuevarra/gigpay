@@ -41,6 +41,43 @@ Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` 
    - `accept_task`: [`05002976...`](https://stellar.expert/explorer/testnet/tx/050029765e9711ff41648f5beafa84bdd2dcb6dbc612316b91ab1c8f3e7a31ca)
    - `refund_by_freelancer`: [`597f7f2b...`](https://stellar.expert/explorer/testnet/tx/597f7f2b3101bb277f9287c25366446ba39852894c51fb467d64fd1964935a63)
    - `claim_payout` (client): [`b42092f1...`](https://stellar.expert/explorer/testnet/tx/b42092f19ba66426d8fd89df4a3e4aa27d4fb9bcb7ca221aeaefee50c77e33a0)
+5. **Flow 5 — Delivery Timeout Refund (Task #5 -> `Refunded`; matures `2026-12-21T05:12:59Z`):**
+   - `fund_task`: [`02c91adc...`](https://stellar.expert/explorer/testnet/tx/02c91adc6e6b6c2abde65b3b1ade14e6e5ab5578d35ce8c0969a963f7ea09a8f)
+   - `accept_task`: [`6712642b...`](https://stellar.expert/explorer/testnet/tx/6712642b88bc148a8db613399749c8902d4dc4757127916205ebd0e10df82d65)
+   - Early `claim_delivery_timeout` (`--send=no` simulation): rejected with `Error(Contract, #22)` (`DeadlineNotReached`)
+   - `claim_delivery_timeout`: pending `delivery_deadline` (`1797829979`)
+6. **Flow 6 — 72h Review Timeout Auto-Release (Task #6 -> `Released`; matures `2026-12-24T03:12:06Z`):**
+   - `fund_task`: [`1c9b539d...`](https://stellar.expert/explorer/testnet/tx/1c9b539ddb12e005016102ca6c39f8c00620154a0850137fb770c4421e9895b1)
+   - `accept_task`: [`51c6444f...`](https://stellar.expert/explorer/testnet/tx/51c6444f2dd014dc874003997d006eef9d89cfdc75f552a31880f230e6d608ff)
+   - `submit_work`: [`de8c6fd8...`](https://stellar.expert/explorer/testnet/tx/de8c6fd84ef12ef4069ec43de50b3070f5024199aef879d2cb5441b085c8ba8c)
+   - Early `claim_review_timeout` (`--send=no` simulation): rejected with `Error(Contract, #22)` (`DeadlineNotReached`)
+   - `claim_review_timeout`: pending 72h `review_deadline` (`1798081926`)
+7. **Flow 7 — Non-Custodial `arbitrator: None` Guard + Freelancer Refund (Task #7 -> `Settled`):**
+   - `fund_task`: [`c8a11d92...`](https://stellar.expert/explorer/testnet/tx/c8a11d924a4cc49f3844840b4507f90a1e2c4ac11ee9cab27947cad18445e83e)
+   - `accept_task`: [`0e3ca45c...`](https://stellar.expert/explorer/testnet/tx/0e3ca45c5a6bee5aee64b99ad74efaff151c9f48536dd2d00ebf373040f4af75)
+   - `raise_dispute`: [`8b62b51e...`](https://stellar.expert/explorer/testnet/tx/8b62b51e03b54946919205d2ebfdc0de4159ad097084583093706e29836aeaed)
+   - Blocked `approve_task` (`--send=no`): `Error(Contract, #20)` (`TaskDisputed`); blocked `arbitrate_dispute` (`--send=no`): `Error(Contract, #29)` (`ArbitrationNotEnabled`)
+   - `refund_by_freelancer`: [`e028ae34...`](https://stellar.expert/explorer/testnet/tx/e028ae34c92320c685740939fbc9e7a57f1d211d1af72af00b6145d92eced096)
+   - `claim_payout` (client): [`55e09d66...`](https://stellar.expert/explorer/testnet/tx/55e09d66c7d189885090cf6b90fb3e0b3b3493e61be6d19ff22337ab4723a014)
+8. **Flow 8 — Dispute Unfreeze (`resolve_dispute`) + Hash-Checked Release (Task #8 -> `Released`):**
+   - `fund_task`: [`efa1cbf0...`](https://stellar.expert/explorer/testnet/tx/efa1cbf0b4c248418e19fb37613266dd0a878779f873812ebed92a1733261ae7)
+   - `accept_task`: [`a2ff4705...`](https://stellar.expert/explorer/testnet/tx/a2ff470553221d062e9f1eb8d24a63e0ab14b112161b3f0fb6d209a387f11092)
+   - `submit_work`: [`76ab7a62...`](https://stellar.expert/explorer/testnet/tx/76ab7a62d222cb522a783230edc36ae28bc055b74490499126f5e4bb9be26ba9)
+   - `raise_dispute`: [`832f9aa4...`](https://stellar.expert/explorer/testnet/tx/832f9aa465ce9033ba89d4282da7727d9dce1ac97159f952c5db283259238576)
+   - Blocked `approve_task` while disputed (`--send=no`): `Error(Contract, #20)` (`TaskDisputed`)
+   - `resolve_dispute` (unfreeze to `Submitted` w/ 72h grace): [`82c4e724...`](https://stellar.expert/explorer/testnet/tx/82c4e724dc72ff8358f9e8fc5e201070992283d9212aba95484ce7eee2b50925)
+   - `approve_task` (`expected_proof_hash` verified): [`d1cde559...`](https://stellar.expert/explorer/testnet/tx/d1cde5590fa202a89c1be9aa1d9e172e6201ec1a642c5e32560422166fe40ce8)
+9. **Flow 9 — Opt-In 72h Arbitration Ruling + Pull-Claim (Task #9 -> `Settled`; team arbitrator `GACMGTLY...OVIU`; matures `2026-12-24T03:16:36Z`):**
+   - `fund_task`: [`797e79fa...`](https://stellar.expert/explorer/testnet/tx/797e79fa46b40eeb3d35f39600837dd264b1a6b4c54d315c3053b4e24d9f3aca)
+   - `accept_task`: [`dde8aac6...`](https://stellar.expert/explorer/testnet/tx/dde8aac6350b6a2ba524eec87ee233bedb8836b8fba8ea6ac55e3bfdbcd5c41d)
+   - `raise_dispute`: [`01534a4c...`](https://stellar.expert/explorer/testnet/tx/01534a4c4a03a69e0110199a7c9dbf95c89594dfbf85fe1448e0aabe5c03477d)
+   - Blocked `approve_task` (`--send=no`): `Error(Contract, #20)` (`TaskDisputed`); early `arbitrate_dispute` (`--send=no`): `Error(Contract, #30)` (`EscalationDelayNotElapsed`)
+   - `arbitrate_dispute` + dual `claim_payout`: pending 72h escalation delay (`1798082196`)
+
+Verify all recorded proof transactions and live contract state anytime (read-only) with:
+```bash
+node scripts/verify_testnet_v2_proofs.mjs
+```
 
 ## 📍 Escrow v1 — Kept for Existing Payments Only
 - **Contract Address (ID):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
