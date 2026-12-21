@@ -11,7 +11,9 @@ import {
   DEFAULT_FREELANCER_TESTNET_ADDRESS,
   DEMO_FREELANCER_KEY,
   DEMO_PUBLIC_KEY,
-  GIGPAY_ESCROW_CONTRACT_ID,
+  V1_ESCROW_CONTRACT_ID,
+  resolveTaskContractId,
+  resolveTaskContractVersion,
   buildExplorerTxUrl
 } from './stellar.js';
 import { isDisputeActive } from './taskLifecycle.js';
@@ -54,7 +56,24 @@ export const TEAM_DEVICE_PRACTICE_WALLETS = [
   // Testnet funding pool used when Friendbot rate-limits (supabase/functions/fund-practice-wallet).
   'GAG74N2WUFBRSUP5JXQGGNZYO7VH73C72CZ3JTNEJDPICLWM7MNODYPZ'
 ];
-export const TEAM_WALLETS = new Set([DEFAULT_FREELANCER_TESTNET_ADDRESS, DEMO_FREELANCER_KEY, DEMO_PUBLIC_KEY, FOUNDER_WALLET, QA_TEST_CLIENT_WALLET, ...TEAM_DEVICE_PRACTICE_WALLETS]);
+
+// Sprint 2 Escrow v2 team Testnet verification wallets (deployments/testnet-v2.json): never count as users.
+export const V2_TEAM_TEST_WALLETS = [
+  'GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS', // v2-deployer
+  'GAXX2PXI2HLKSOULUQGADC5II24UW3IRKSL65UWROLIWIBQSHMZVBAYG', // v2-team-client
+  'GAPQPUY2J6W4VL5G2F4OL7NF2WO3UPAE4TKZOYPW5FQDB22XRIZUUQBI', // v2-team-freelancer
+  'GACMGTLYNJAGQBMEAP2V4O5PT56PMO4LLQK5BQ3MCNAI5B6YIIOEOVIU', // v2-team-arbitrator
+];
+
+export const TEAM_WALLETS = new Set([
+  DEFAULT_FREELANCER_TESTNET_ADDRESS,
+  DEMO_FREELANCER_KEY,
+  DEMO_PUBLIC_KEY,
+  FOUNDER_WALLET,
+  QA_TEST_CLIENT_WALLET,
+  ...TEAM_DEVICE_PRACTICE_WALLETS,
+  ...V2_TEAM_TEST_WALLETS,
+]);
 
 // Eight wallets created by Friendbot within 25 seconds on 2026-11-03 23:45 UTC, then used by a script
 // to fund and release escrows #16–#35 at 5–10s intervals in strict round-robin. Not user activity.
@@ -103,7 +122,7 @@ export const buildCompletedTaskLedgerRow = (t, mapped = null) => {
     taskId: mapped ? `Task #${mapped.onChainTaskId} — ${t.title}` : (t.title || 'Completed Task'),
     method: 'approve_task',
     amount: `${t.amount || 0} XLM`,
-    contractId: GIGPAY_ESCROW_CONTRACT_ID,
+    contractId: resolveTaskContractId(t),
     clientWallet: mapped?.clientWallet || t.client_wallet || null,
     freelancerWallet: mapped?.freelancerWallet || t.freelancer_wallet || null,
     txHash: hash,
@@ -171,21 +190,41 @@ export const redactPublicText = (text) =>
  */
 export const describeDispute = (task) => {
   if (!task || (!task.disputed_at && task.status !== 'Disputed')) return '';
-  const by = task.disputed_by && task.client_id && String(task.disputed_by) === String(task.client_id) ? ' by client' : '';
+  const disputer = task.disputed_by ? String(task.disputed_by) : '';
+  const disputerWallet = task.disputed_by_wallet ? String(task.disputed_by_wallet) : '';
+  const isClientDispute = Boolean(
+    (disputer && task.client_id && disputer === String(task.client_id)) ||
+    (task.client_wallet && (disputer === String(task.client_wallet) || disputerWallet === String(task.client_wallet)))
+  );
+  const isFreelancerDispute = Boolean(
+    !isClientDispute &&
+    ((disputer && task.freelancer_id && disputer === String(task.freelancer_id)) ||
+      (task.freelancer_wallet && (disputer === String(task.freelancer_wallet) || disputerWallet === String(task.freelancer_wallet))))
+  );
+  const by = isClientDispute ? ' by client' : (isFreelancerDispute ? ' by freelancer' : '');
   let reason = redactPublicText(task.dispute_reason);
   if (reason.length > 160) reason = reason.slice(0, 157) + '...';
   const when = minuteUtc(task.disputed_at);
   let text = `Disputed${when ? ' ' + when : ''}${by}${reason ? ': ' + reason : ''}`;
-  if (isDisputeActive(task)) text += ' (open: release paused in GigPay)';
-  else if (task.dispute_resolved_at) text += `${/[.!?]$/.test(text) ? '' : '.'} Resolved ${minuteUtc(task.dispute_resolved_at)}`;
+  const isV2 = resolveTaskContractVersion(task) === 'v2';
+  if (isDisputeActive(task)) {
+    text += isV2 ? ' (open: frozen on-chain on Soroban v2)' : ' (open: release paused in GigPay)';
+  } else if (task.dispute_resolved_at) {
+    text += `${/[.!?]$/.test(text) ? '' : '.'} Resolved ${minuteUtc(task.dispute_resolved_at)}`;
+  }
   return text;
 };
 const DB_ONLY_SOURCE = 'Database only';
 
-/** The Supabase task for an on-chain escrow: same escrow id, or the same fund or release hash. */
+/** The Supabase task for an on-chain escrow: same (contract_id, on_chain_task_id), or same fund/release hash. */
 export const findTaskForEscrow = (e, tasks) => {
   const list = (tasks || []).filter(Boolean);
-  return list.find((t) => t.on_chain_task_id != null && Number(t.on_chain_task_id) === Number(e.onChainTaskId))
+  const escrowContractId = e.contractId || V1_ESCROW_CONTRACT_ID;
+  return list.find((t) =>
+    t.on_chain_task_id != null &&
+    Number(t.on_chain_task_id) === Number(e.onChainTaskId) &&
+    resolveTaskContractId(t) === escrowContractId
+  )
     || list.find((t) => (e.fundTxHash && t.tx_hash === e.fundTxHash) || (e.releaseTxHash && t.release_tx_hash === e.releaseTxHash))
     || null;
 };
@@ -203,7 +242,7 @@ export const buildOnChainLedgerRow = (e, task = null) => {
     taskId: `Escrow #${e.onChainTaskId}` + (safeTitle ? ` — ${safeTitle}` : '') + ` (${e.walletKind})`,
     method: e.released ? 'fund_task & approve_task' : 'fund_task',
     amount: `${e.amount} XLM`,
-    contractId: GIGPAY_ESCROW_CONTRACT_ID,
+    contractId: e.contractId || V1_ESCROW_CONTRACT_ID,
     clientWallet: e.clientWallet,
     freelancerWallet: e.freelancerWallet,
     txHash: hash,
