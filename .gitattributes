@@ -1,0 +1,8 @@
+# Keep Soroban test snapshots, Rust sources, SQL migrations, and ESM scripts normalized to LF
+contracts/gigpay_escrow_v2/test_snapshots/**/*.json text eol=lf
+contracts/**/*.rs text eol=lf
+contracts/**/Cargo.toml text eol=lf
+contracts/**/Cargo.lock text eol=lf
+supabase/migrations/*.sql text eol=lf
+scripts/*.mjs text eol=lf
+deployments/*.json text eol=lf
