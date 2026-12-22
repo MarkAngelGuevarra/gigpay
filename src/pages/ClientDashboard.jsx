@@ -34,7 +34,7 @@ import { peekInvitePayload, clearInvitePayout, shortStellarAddress } from '../li
 import { getDisputeMetadata } from '../lib/disputeMetadata';
 import { findRecentDuplicateLock, duplicateKey } from '../lib/duplicateLock';
 import TaskProgress from '../components/TaskProgress';
-import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed } from '../components/EscrowLiveState';
+import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task } from '../components/EscrowLiveState';
 import QrScannerModal from '../components/QrScannerModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { recordStudentToGoogleSheet, isGoogleSheetsSyncEnabled } from '../lib/sheetsSync';
@@ -649,6 +649,14 @@ const ClientDashboard = () => {
             {(live) => {
             const isV2 = live.isV2 || live.isUnsupportedContract;
             const canV2 = (key, fallback = false) => v2ActionAllowed(live, task, key, fallback);
+            // Database-status fallbacks are only ever used for simulated Testnet tasks (see v2ActionAllowed);
+            // a real escrow follows the live read alone.
+            const v2Can = {
+              approve: canV2('canApprove', task.status === 'In Progress' || task.status === 'Under Review'),
+              cancel: canV2('canCancel', task.status === 'Available'),
+              claimDeliveryTimeout: canV2('canClaimDeliveryTimeout'),
+              claimPayout: canV2('canClaimPayout'),
+            };
             const isDisputed = task.status === 'Disputed';
             const dispute = getDisputeMetadata(task, user?.id);
             const safeGithubUrl = safeHttpsUrl(task.github_pr_url);
@@ -842,10 +850,10 @@ const ClientDashboard = () => {
 
                 {/* Escrow v2 actions: each button follows the live on-chain state, not the database row. */}
                 {isV2 && isMine && (
-                  canV2('canApprove') || canV2('canCancel') || canV2('canClaimDeliveryTimeout') || canV2('canClaimPayout')
+                  v2Can.approve || v2Can.cancel || v2Can.claimDeliveryTimeout || v2Can.claimPayout
                 ) && (
                   <div data-testid="v2-client-actions" className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3.5">
-                    {canV2('canCancel') && (
+                    {v2Can.cancel && (
                       <button
                         type="button"
                         className="gp-btn gp-btn-secondary"
@@ -857,7 +865,7 @@ const ClientDashboard = () => {
                         Cancel &amp; Get Refund
                       </button>
                     )}
-                    {canV2('canClaimDeliveryTimeout') && (
+                    {v2Can.claimDeliveryTimeout && (
                       <button
                         type="button"
                         className="gp-btn gp-btn-secondary"
@@ -869,7 +877,7 @@ const ClientDashboard = () => {
                         Claim Refund (deadline passed)
                       </button>
                     )}
-                    {canV2('canClaimPayout') && (
+                    {v2Can.claimPayout && (
                       <button
                         type="button"
                         className="gp-btn gp-btn-money"
@@ -880,13 +888,17 @@ const ClientDashboard = () => {
                         Claim Payout
                       </button>
                     )}
-                    {canV2('canApprove') && (
+                    {v2Can.approve && (
                       <button
                         type="button"
                         className="gp-btn gp-btn-money"
                         disabled={isTransacting}
                         onClick={() =>
-                          initiateApproval(task, { expectedProofHash: live.onChainTask?.proofHashHex || null })
+                          initiateApproval(
+                            task,
+                            // Simulated tasks have no on-chain submission to pin.
+                            isSimulatedV2Task(task) ? null : { expectedProofHash: live.onChainTask?.proofHashHex || null }
+                          )
                         }
                       >
                         <CheckCircle size={14} />

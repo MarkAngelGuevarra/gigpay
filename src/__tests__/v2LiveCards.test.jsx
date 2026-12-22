@@ -80,15 +80,35 @@ const loadingLive = () => ({
 
 vi.mock('../context/AuthContext', () => ({ useAuth: () => mockAuthState }));
 vi.mock('../context/TaskContext', () => ({ useTasks: () => mockTaskState }));
+// Options each card passed to the hook, by task id (checks that simulated tasks are never read).
+let hookOptionsById = {};
 vi.mock('../hooks/useEscrowV2State', () => {
   const inactive = { isV2: false, isUnsupportedContract: false, actions: null, actionsDisabled: false, onChainTask: null };
-  const hook = (task) => liveById[task?.id] || inactive;
+  const hook = (task, _wallet, options = {}) => {
+    hookOptionsById[task?.id] = options;
+    return liveById[task?.id] || inactive;
+  };
   return { default: hook, useEscrowV2State: hook, emitEscrowV2Refresh: () => {} };
 });
 
 import ClientDashboard from '../pages/ClientDashboard';
 import FreelancerDashboard from '../pages/FreelancerDashboard';
-import { v2ActionAllowed, describeLiveStatus } from '../components/EscrowLiveState';
+import { v2ActionAllowed, describeLiveStatus, isSimulatedV2Task } from '../components/EscrowLiveState';
+
+// What the real hook returns for a v2 task it was told not to read (simulated task).
+const notReadLive = () => ({
+  isV2: true,
+  isUnsupportedContract: false,
+  mismatchError: null,
+  contractId: V2_ID,
+  onChainTaskId: 7,
+  onChainTask: null,
+  actions: null,
+  loading: false,
+  error: null,
+  actionsDisabled: false,
+  refresh: vi.fn(),
+});
 
 const v2Task = (overrides = {}) => ({
   id: 't-v2',
@@ -141,6 +161,29 @@ describe('v2ActionAllowed', () => {
     expect(v2ActionAllowed({ isV2: false, isUnsupportedContract: true }, {}, 'canApprove', true)).toBe(false);
   });
 
+  it('treats a task as simulated only without a real funding hash and only on Testnet or local', () => {
+    const sim = { is_simulated: true, tx_hash: 'demo-fund-1' };
+    expect(isSimulatedV2Task(sim, 'TESTNET')).toBe(true);
+    expect(isSimulatedV2Task(sim, 'STANDALONE')).toBe(true);
+    // Mainnet never qualifies, however it is spelled.
+    expect(isSimulatedV2Task(sim, 'PUBLIC')).toBe(false);
+    expect(isSimulatedV2Task(sim, 'MAINNET')).toBe(false);
+    expect(isSimulatedV2Task(sim, '')).toBe(false);
+    // A real funding transaction hash wins over the flag.
+    expect(isSimulatedV2Task({ is_simulated: true, tx_hash: TX }, 'TESTNET')).toBe(false);
+    expect(isSimulatedV2Task({ is_simulated: false, tx_hash: 'demo-fund-1' }, 'TESTNET')).toBe(false);
+  });
+
+  it('never unlocks a real escrow from the database rule when the Stellar read fails', () => {
+    const rpcDown = { ...loadedLive('Submitted', { canApprove: true }), error: 'fetch failed', actionsDisabled: true };
+    // Flagged simulated but funded on-chain: the live rule applies, and a failed read keeps it locked.
+    expect(v2ActionAllowed(rpcDown, { is_simulated: true, tx_hash: TX }, 'canApprove', true, 'TESTNET')).toBe(false);
+    // A simulated task on Mainnet gets no fallback either.
+    expect(v2ActionAllowed(notReadLive(), { is_simulated: true, tx_hash: 'demo-fund-1' }, 'canApprove', true, 'PUBLIC')).toBe(false);
+    // A simulated Testnet task uses the database rule.
+    expect(v2ActionAllowed(notReadLive(), { is_simulated: true, tx_hash: 'demo-fund-1' }, 'canApprove', true, 'TESTNET')).toBe(true);
+  });
+
   it('describes the live status in plain words', () => {
     expect(describeLiveStatus({ statusName: 'Submitted' })).toMatch(/client is reviewing/);
     expect(describeLiveStatus({ statusName: 'Settled', clientPayoutStroops: 100n, freelancerPayoutStroops: 0n })).toMatch(/waiting to be claimed/);
@@ -154,6 +197,7 @@ describe('Client cards on Escrow v2', () => {
     sessionStorage.clear();
     vi.clearAllMocks();
     liveById = {};
+    hookOptionsById = {};
     mockAuthState.user = { id: CLIENT_ID, email: 'client-test@example.com' };
     mockAuthState.publicKey = CLIENT_WALLET;
   });
@@ -188,6 +232,55 @@ describe('Client cards on Escrow v2', () => {
     expect(screen.getByTestId('v2-live-status')).toHaveTextContent('Checking this escrow on Stellar');
     expect(screen.queryByTestId('v2-client-actions')).toBeNull();
     expect(screen.queryByRole('button', { name: /Approve & Release/i })).toBeNull();
+  });
+
+  it('pauses actions and says so when a refresh fails after a good read', () => {
+    mockTaskState.tasks = [v2Task()];
+    liveById['t-v2'] = {
+      ...loadedLive('Submitted', { canApprove: true }, { proofHashHex: PROOF }),
+      error: 'fetch failed',
+      actionsDisabled: true,
+    };
+    renderClient();
+    expect(screen.getByTestId('v2-live-status')).toHaveTextContent('Last read from Stellar: Work submitted');
+    expect(screen.getByTestId('v2-refresh-failed')).toHaveTextContent("Couldn't refresh from Stellar");
+    expect(screen.queryByRole('button', { name: /Approve & Release/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+    expect(liveById['t-v2'].refresh).toHaveBeenCalled();
+  });
+
+  it('gives a simulated demo task its Approve button without reading Stellar', async () => {
+    mockTaskState.tasks = [v2Task({ id: 't-sim', is_simulated: true, tx_hash: 'demo-fund-1' })];
+    liveById['t-sim'] = notReadLive();
+    renderClient();
+    expect(hookOptionsById['t-sim']).toEqual({ enabled: false });
+    expect(screen.getByTestId('v2-live-status')).toHaveTextContent('simulation only');
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve & Release/i }));
+    // No on-chain submission to pin for a simulated task.
+    expect(screen.queryByTestId('release-proof-hash')).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Type CONFIRM to release the payment/i), { target: { value: 'CONFIRM' } });
+    const releaseButtons = screen.getAllByRole('button', { name: /release/i });
+    fireEvent.click(releaseButtons[releaseButtons.length - 1]);
+    await waitFor(() => expect(mockTaskState.updateTaskStatus).toHaveBeenCalledWith('t-sim', 'Completed'));
+  });
+
+  it('gives a simulated demo task Cancel while it is unaccepted', async () => {
+    mockTaskState.tasks = [
+      v2Task({ id: 't-sim', status: 'Available', freelancer_id: null, is_simulated: true, tx_hash: 'demo-fund-1', proof_attached: false, doc_url: null }),
+    ];
+    liveById['t-sim'] = notReadLive();
+    renderClient();
+    expect(screen.queryByRole('button', { name: /Approve & Release/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Cancel & Get Refund/i }));
+    await waitFor(() => expect(mockTaskState.cancelV2Task).toHaveBeenCalledWith('t-sim'));
+  });
+
+  it('reads Stellar for a real v2 escrow', () => {
+    mockTaskState.tasks = [v2Task()];
+    liveById['t-v2'] = loadedLive('Submitted');
+    renderClient();
+    expect(hookOptionsById['t-v2']).toEqual({ enabled: true });
   });
 
   it('shows cancel only while the escrow is still unaccepted on-chain', async () => {
@@ -234,12 +327,22 @@ describe('Freelancer cards on Escrow v2', () => {
   });
 
   it('shows a settled payout to claim', async () => {
-    mockTaskState.tasks = [v2Task({ status: 'Settled' })];
+    mockTaskState.tasks = [v2Task({ status: 'Settled', freelancer_payout_stroops: '60000000' })];
     liveById['t-v2'] = loadedLive('Settled', { canClaimPayout: true, claimableStroops: 60_000_000n }, { freelancerPayoutStroops: 60_000_000n });
     renderFreelancer();
     expect(screen.getByTestId('v2-live-status')).toHaveTextContent('You can claim 6 XLM');
     expect(screen.queryByRole('button', { name: /Proof of Work/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Claim Payout/i }));
     await waitFor(() => expect(mockTaskState.claimV2Payout).toHaveBeenCalledWith('t-v2'));
+  });
+
+  it('drops a Settled task with nothing left for the freelancer to claim', () => {
+    mockTaskState.tasks = [
+      v2Task({ id: 't-refunded', title: 'Refunded by freelancer', status: 'Settled', freelancer_payout_stroops: 0, client_payout_stroops: 100_000_000 }),
+      v2Task({ id: 't-claimed', title: 'Already claimed', status: 'Settled', freelancer_payout_stroops: '0' }),
+    ];
+    renderFreelancer();
+    expect(screen.queryByText('Refunded by freelancer')).toBeNull();
+    expect(screen.queryByText('Already claimed')).toBeNull();
   });
 });

@@ -100,8 +100,10 @@ const FreelancerDashboard = () => {
     .sort((a, b) => Number(isMine(b)) - Number(isMine(a)));
   const acceptedTasks = tasks.filter(
     (t) =>
-      // Settled only exists on Escrow v2: a payout may still be waiting for this freelancer to claim.
-      (t.status === 'In Progress' || t.status === 'Under Review' || t.status === 'Disputed' || t.status === 'Settled') &&
+      (t.status === 'In Progress' || t.status === 'Under Review' || t.status === 'Disputed' ||
+        // Settled only exists on Escrow v2. Keep it listed only while this freelancer still has a payout to
+        // claim; a freelancer refund (share 0) or an already-claimed payout has nothing left to do here.
+        (t.status === 'Settled' && Number(t.freelancer_payout_stroops) > 0)) &&
       (t.freelancer_id === user?.id || (isSimulationMode && t.freelancer_id === 'demo-freelancer-uuid-002'))
   );
 
