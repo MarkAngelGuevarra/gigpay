@@ -2,7 +2,7 @@ import { createContext, useState, useContext, useEffect, useMemo, useRef } from 
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
-import { requestWalletSignature, submitFundTask, submitApproveTask, getFundTaskOutcome, resolveConfirmingFunding, statusAfterDisputeResolved, GIGPAY_ESCROW_CONTRACT_ID, STELLAR_NETWORK_NAME, isValidStellarAddress, buildExplorerTxUrl, isStaticTestnetSnapshotEnabled, resolveTaskContractId, parseXlmToStroops } from '../lib/stellar';
+import { requestWalletSignature, submitFundTask, submitApproveTask, getFundTaskOutcome, resolveConfirmingFunding, statusAfterDisputeResolved, GIGPAY_ESCROW_CONTRACT_ID, V1_ESCROW_CONTRACT_ID, STELLAR_NETWORK_NAME, isValidStellarAddress, buildExplorerTxUrl, isStaticTestnetSnapshotEnabled, resolveTaskContractId, parseXlmToStroops } from '../lib/stellar';
 import { isNonEvidenceHash, buildCompletedTaskLedgerRow, labelLedgerRecord, dedupeLedgerByTxHash } from '../lib/ledgerIntegrity';
 import onchainEscrows from '../data/onchainEscrows.json';
 import { mergeTaskRecords, isDisputeActive, safeHttpsUrl } from '../lib/taskLifecycle';
@@ -115,7 +115,7 @@ const sanitizeTaskRecord = (t) => {
     const cleanHash = mapped.releaseHash || mapped.txHash;
     return {
       ...t,
-      contract_id: GIGPAY_ESCROW_CONTRACT_ID,
+      contract_id: V1_ESCROW_CONTRACT_ID,
       on_chain_task_id: mapped.onChainTaskId,
       client_wallet: mapped.clientWallet,
       freelancer_wallet: mapped.freelancerWallet,
@@ -144,7 +144,8 @@ const getStaticVerificationLedger = () => (isStaticTestnetSnapshotEnabled() ? on
     taskId: `Escrow #${e.onChainTaskId} (${e.walletKind})`,
     method: e.released ? "fund_task & approve_task" : "fund_task",
     amount: `${e.amount} XLM`,
-    contractId: GIGPAY_ESCROW_CONTRACT_ID,
+    // The snapshot lists Escrow v1 history; it is labeled with its own contract, not the v2 default.
+    contractId: e.contractId || onchainEscrows.contractId || V1_ESCROW_CONTRACT_ID,
     clientWallet: e.clientWallet,
     freelancerWallet: e.freelancerWallet,
     txHash: e.releaseTxHash || e.fundTxHash,
@@ -1218,7 +1219,7 @@ export const TaskProvider = ({ children }) => {
           taskId: latestTask.title,
           method: 'approve_task',
           amount: `${latestTask.amount} XLM`,
-          contractId: GIGPAY_ESCROW_CONTRACT_ID,
+          contractId: resolveTaskContractId(latestTask) || GIGPAY_ESCROW_CONTRACT_ID,
           clientWallet: snapshot.client_wallet || onChainTask?.client || null,
           freelancerWallet: snapshot.freelancer_wallet || onChainTask?.freelancer || null,
           txHash: recoveredHash,

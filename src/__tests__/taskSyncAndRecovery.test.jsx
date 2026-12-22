@@ -365,6 +365,9 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
 
     vi.doMock('../lib/stellar.js', () => ({
       ...actualStellar,
+      // This case drives the v1 fund_task recovery path (notSent / Confirming / 0-row writes), so it pins
+      // the build to Escrow v1; the default is Escrow v2 since the PR #15 cutover.
+      GIGPAY_ESCROW_CONTRACT_ID: actualStellar.V1_ESCROW_CONTRACT_ID,
       getFundTaskOutcome: getOutcomeSpy,
       submitApproveTask: approveSpy,
       submitFundTask: vi.fn(async (_args, { onSigned }) => {

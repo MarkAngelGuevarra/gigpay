@@ -295,6 +295,22 @@ describe('Client cards on Escrow v2', () => {
     expect(hookOptionsById['t-v2']).toEqual({ enabled: true });
   });
 
+  it('shows the v2 rules on the Fund form now that new escrows are funded on v2', () => {
+    mockTaskState.tasks = [];
+    renderClient();
+    const rules = screen.getByTestId('v2-rules-summary');
+    expect(rules).toHaveTextContent('How this escrow works on Stellar Testnet');
+    expect(rules).toHaveTextContent(/The freelancer has 2 days to accept/);
+    expect(rules).toHaveTextContent(/72-hour auto-release/);
+    expect(rules).toHaveTextContent(/up to 5 submissions in total/);
+    expect(rules).toHaveTextContent(/at least 72 hours/);
+    expect(rules).toHaveTextContent(/no arbitrator and no automatic timeout/);
+    // Shown before the client locks money.
+    expect(rules.compareDocumentPosition(screen.getByRole('button', { name: /Lock Funds in Escrow/i }))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  });
+
   it('shows cancel only while the escrow is still unaccepted on-chain', async () => {
     mockTaskState.tasks = [v2Task({ status: 'Available', freelancer_id: null, proof_attached: false, doc_url: null })];
     liveById['t-v2'] = loadedLive('Funded', { canCancel: true });
