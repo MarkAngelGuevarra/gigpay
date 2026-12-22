@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as StellarSdk from '@stellar/stellar-sdk';
 import {
   DEFAULT_TESTNET_CONTRACT_ID,
@@ -111,5 +113,29 @@ describe('v2 actions on a demo-funded task', () => {
       'This escrow ID was not found on the v2 contract.'
     );
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('docs after the v2 switch', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '../..');
+  const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+
+  it('no longer say the app is still on v1, and keep v1 documented for existing escrows', () => {
+    const stale = /still (points to|uses|referenced by live)[^.]*v1|until (D2\/D3|the v2 UI cutover|frontend v2 integration)|pending Sprint 2 D2\/D3/i;
+    for (const rel of ['README.md', 'DEPLOYED_CONTRACT.md', 'docs/DISPUTE_RESOLUTION.md']) {
+      const doc = read(rel);
+      expect(doc, rel).not.toMatch(stale);
+      expect(doc, rel).toContain('PR #15');
+      expect(doc, rel).toContain(V2_ESCROW_CONTRACT_ID);
+    }
+    expect(read('DEPLOYED_CONTRACT.md')).toContain(V1_ESCROW_CONTRACT_ID);
+    expect(read('README.md')).toContain(V1_ESCROW_CONTRACT_ID);
+  });
+
+  it('states the resume grace exactly as the contract applies it', () => {
+    const doc = read('docs/DISPUTE_RESOLUTION.md');
+    expect(doc).toContain('If the freelancer paused before submitting, the delivery deadline does not move.');
+    expect(doc).toContain('Pause & Dispute');
+    expect(doc).not.toMatch(/with at least 72 hours on the paused deadline/);
   });
 });

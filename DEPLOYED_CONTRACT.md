@@ -4,7 +4,7 @@ Where the **GigPay Soroban escrow contracts** are deployed on Stellar Testnet (n
 
 ## 📍 Escrow v2 — Stellar Testnet Deployment (D1)
 - **Contract Address (ID):** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`
-- **Status:** deployed on Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim). Frontend wiring (`gigpay.tech`) is pending Sprint 2 D2/D3; live `gigpay.tech` still points to v1 below.
+- **Status:** deployed on Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim). The GigPay app (`gigpay.tech`) funds new escrows on this contract from PR #15 (Sprint 2 D3.4); escrows funded earlier stay on v1 below.
 - **Network:** Stellar Testnet (`Test SDF Network ; September 2015`)
 - **WASM Hash (SHA-256):** `1541df04298106f9866a261a7d5ced582eab1b16408b5851d0c2e429b7659908` (`27,070` bytes optimized)
 - **Deployer Account:** `GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS` (`v2-deployer`, Testnet only)
@@ -44,7 +44,7 @@ Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` 
 
 ## 📍 Escrow v1 — Kept for Existing Payments Only
 - **Contract Address (ID):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
-- **Status:** kept for existing payments only (currently still referenced by live `gigpay.tech` until frontend v2 integration lands in Sprint 2 D2/D3). Historical metrics in `EVIDENCE_TABLE.md` and `METRICS.md` use this contract. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
+- **Status:** kept for existing payments only. Since PR #15 (Sprint 2 D3.4) the GigPay app funds no new escrows here; escrows already funded on v1 still read and release through it. Historical metrics in `EVIDENCE_TABLE.md` and `METRICS.md` use this contract. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
 - **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 - **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
 - **Deployer Account:** `GBUGBTYQ2U6MRYE3JN4Q4S2NVT2CBJNTMHOV2IWDIZ7HRFBLFI6UYG4E`

@@ -1,5 +1,7 @@
 # Dispute freeze and resolution (Stellar Testnet)
 
+> **Since PR #15 (Sprint 2 D3.4), new escrows in the GigPay app use Escrow v2, where the pause is on-chain.** See [Escrow v2](#escrow-v2-on-chain-freeze-without-an-arbitrator-added-december-22-2026) below. The sections before it describe v1, which still applies to escrows funded before the switch.
+
 This page documents the dispute freeze as it works today (written November 6, 2026; updated November 18, 2026) and its limits. **The freeze is enforced by the GigPay app and its database, not by the contract.** It is not arbitration, and GigPay does not decide who is right.
 
 ## Short version
@@ -75,14 +77,21 @@ There is no administrator screen. The database trigger does not restrict writes 
 
 ## Escrow v2: on-chain freeze without an arbitrator (added December 22, 2026)
 
-Everything above describes v1. Escrow v2 (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`, Stellar Testnet, `contracts/gigpay_escrow_v2/`) moves the freeze on-chain. The live gigpay.tech app still uses v1 until the v2 UI cutover.
+Everything above describes v1. Escrow v2 (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`, Stellar Testnet, `contracts/gigpay_escrow_v2/`) moves the freeze on-chain. Since the v2 UI cutover (PR #15, Sprint 2 D3.4) the GigPay app funds new escrows on v2; escrows funded earlier stay on v1 and follow the rules above.
 
 On v2, **either** the client or the freelancer can raise a dispute (`raise_dispute`) while a task is Accepted or Submitted and its current deadline has not passed. Each side can do this at most 3 times per escrow. While the dispute is open the contract refuses `approve_task`, `claim_delivery_timeout`, `claim_review_timeout` and new `submit_work` calls (`TaskDisputed`, error #20).
 
 The Testnet pilot runs in non-custodial two-party mode: escrows have no arbitrator (`docs/CONTRACT_V2_SPEC.md`, "Non-custodial two-party mode"). GigPay will not offer a freelancer an escrow that names an arbitrator, and the database rejects new tasks with `arbitrator_wallet` set (`supabase/migrations/20261222000000_escrow_v2_security_hardening.sql`). Without an arbitrator, an open dispute ends only one of three ways:
 
-1. **The party who raised it resolves it** (`resolve_dispute`). The task goes back to Accepted or Submitted, with at least 72 hours on the paused deadline.
+1. **The party who raised it resolves it** (`resolve_dispute`). The task goes back to Accepted or Submitted. A review that was running gets the time it had left, and at least 72 hours. If the client paused before any work was submitted, the freelancer gets the delivery time they had left, and at least 72 hours. If the freelancer paused before submitting, the delivery deadline does not move.
 2. **The freelancer refunds the client in full** (`refund_by_freelancer`). The client then claims the refund with `claim_payout`.
 3. **Both sides agree on a split.** One side calls `propose_settlement` and the other calls `accept_settlement` with the same nonce and amounts. Each side then claims its share with `claim_payout`.
 
 **There is no timeout on a dispute.** If neither side takes one of these steps, the Testnet XLM stays locked in the contract indefinitely, and no one, including GigPay, can move it. This means one side can hold the other's funds to push for a better split. For example, a freelancer who accepted but never delivered can raise a dispute before the delivery deadline, which blocks the client's delivery-timeout refund. This is a known trade-off of the two-party design, not a bug. A dispute expiry or an opt-in arbitrator would change it; both need a contract change and are left for the Mainnet design and external audit.
+
+### How the GigPay app presents this (PR #15)
+
+- **Pause & Dispute.** `raise_dispute` is labeled "Pause & Dispute", never "request changes". Before the wallet signs, a confirmation states that the timers stop (for a freelancer pausing before submitting: that the delivery deadline does not move), that new submissions are blocked until a resume, an agreed split or a freelancer refund, that it uses 1 of 3 pauses (with the live count left), and that there is no automatic timeout and no arbitrator on the Testnet pilot. A reason is required; only its SHA-256 goes on-chain.
+- **Changes without pausing.** While work is Submitted, the freelancer can send a new version with `submit_work`, up to 5 submissions in total, and each restarts the client's 72-hour review. Both cards show the live submission count and say that no pause is needed for changes.
+- **While paused.** Both cards show who paused and offer only what the contract allows the connected wallet: Resume (the party who paused), Offer a split / Accept the split (`propose_settlement` / `accept_settlement`), and Refund the client (freelancer). Accepting a split and refunding each need a second confirmation.
+- **Before money moves.** The client's Fund form and the freelancer's Accept card show the same plain-English rules: accept window, delivery deadline, 72-hour review auto-release, 5 submissions without pausing, the pause rules and resume grace above, and no arbitrator or dispute timeout.

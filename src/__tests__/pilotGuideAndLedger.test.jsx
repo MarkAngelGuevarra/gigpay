@@ -257,4 +257,20 @@ describe('PilotGuideWidget and VerificationLedgerModal behavior', () => {
       clickSpy.mockRestore();
     }
   });
+
+  it('labels the v1 snapshot with its own contract and names the v2 contract new escrows use', async () => {
+    const stellar = await import('../lib/stellar');
+    expect(stellar.isStaticTestnetSnapshotEnabled()).toBe(true);
+    expect(onchainData.contractId).toBe(stellar.V1_ESCROW_CONTRACT_ID);
+
+    render(
+      <ToastProvider>
+        <VerificationLedgerModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>
+    );
+    expect(screen.getByText('Contract ID (snapshot rows)')).toBeInTheDocument();
+    expect(screen.getByTestId('ledger-contract-id')).toHaveTextContent(stellar.V1_ESCROW_CONTRACT_ID);
+    const note = screen.getByTestId('ledger-new-escrows-contract');
+    expect(note).toHaveTextContent(`Escrow v1 history. New escrows use ${stellar.V2_ESCROW_CONTRACT_ID} (Escrow v2).`);
+  });
 });

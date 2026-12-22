@@ -7,16 +7,17 @@
 ![Tests](https://img.shields.io/badge/npm%20test-91%2F91%20%2B%2053%20Vitest-brightgreen)
 
 **Stellar Philippines Instawards:** Sprint 1 completed. The Sprint 2 proposal was not approved (Nov 18, 2026); a revised, technical-only SOW is pending.  
-**Update, Dec 19, 2026:** Sprint 2 Deliverable D1 (Escrow v2 smart contract) is implemented and deployed on Stellar Testnet (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`) with 4 on-chain proof flows verified; frontend wiring (D2/D3) is pending, so live `gigpay.tech` still uses v1 (`CAUU2O5Z...7RD3`).  
+**Update, Dec 19, 2026:** Sprint 2 Deliverable D1 (Escrow v2 smart contract) is implemented and deployed on Stellar Testnet (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`) with 4 on-chain proof flows verified; with PR #15 (Sprint 2 D3.4) the GigPay app funds new escrows on Escrow v2, and escrows funded earlier stay on v1 (`CAUU2O5Z...7RD3`) and still release there.  
 **Track:** Milestone escrow on Stellar Testnet for Filipino freelancers  
 **Live app (Stellar Testnet):** [https://gigpay.tech](https://gigpay.tech)  
 **Escrow v2 Contract ID (Testnet, D1):** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`  
-**Escrow v1 Contract ID (kept for existing payments / live `gigpay.tech`):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
+**Escrow v1 Contract ID (kept for escrows funded before the v2 switch):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
 
 ## Testnet honesty and known limits
 - **Stellar Testnet only.** Everything uses practice money (Testnet XLM, no cash value). There is no mainnet deployment and no bank, GCash or fiat withdrawal.
 - **Not externally audited.** [SECURITY_AUDIT.md](SECURITY_AUDIT.md) is the team's own security self-review.
-- **The contract has no refund, cancel or dispute state.** It can only pay the freelancer address named at funding, when the client approves. The app-level release pause during a dispute and the check that client and freelancer are different wallets are enforced by the GigPay app, not by the contract.
+- **Escrow v2 (new escrows) has no arbitrator and no dispute timeout.** Either side can pause an escrow on-chain (Pause & Dispute, up to 3 times each). A pause ends only when whoever paused resumes it, both sides agree on a split, or the freelancer refunds the client; if nobody acts, the Testnet XLM stays locked. See [docs/DISPUTE_RESOLUTION.md](docs/DISPUTE_RESOLUTION.md).
+- **Escrow v1 (escrows funded before the v2 switch) has no refund, cancel or dispute state.** It can only pay the freelancer address named at funding, when the client approves. On v1, the app-level release pause during a dispute and the check that client and freelancer are different wallets are enforced by the GigPay app, not by the contract.
 - **Practice-wallet keys live in the browser** that created them. Clearing browser data or using private mode loses the wallet. Today the practice wallet signs GigPay transactions without a separate confirmation prompt.
 - **Numbers are wallets, not verified people.** One person can create several wallets. Counting rules: [METRICS.md](METRICS.md).
 - **Clean installs:** verified on Windows 11 (Nov 4, 2026), Ubuntu 24.04 (Nov 5, 2026, in a cloud container) and macOS 26 (Nov 12, 2026, on a GitHub-hosted virtual machine). See [CLEAN_INSTALL_LOGS.md](CLEAN_INSTALL_LOGS.md).
@@ -40,7 +41,7 @@ The global freelance economy is booming, but the financial infrastructure suppor
 By leveraging the Stellar network and Soroban Smart Contracts, we provide:
 - **Fast Settlement:** Stellar confirms funding and release in about 5 seconds.
 - **No Platform Commission:** GigPay takes no cut (traditional platforms take up to 20%). The only cost is the Stellar network fee (the app estimates about 0.03 XLM per transaction).
-- **Smart-contract escrow:** Funds are locked in the Soroban contract. Clients fund the contract upfront, proving they have the money. The contract can only pay the freelancer address named when the escrow was funded, and only when the client approves. (There is no refund or cancel: see Known limitations.) Once work is approved, the client releases the funds to the freelancer.
+- **Smart-contract escrow:** Funds are locked in the Soroban contract. Clients fund the contract upfront, proving they have the money. The contract can only pay the freelancer address named when the escrow was funded. On Escrow v2 (new escrows) the client approves, or cancels before the freelancer accepts; after a missed deadline the client can reclaim an undelivered task, or the freelancer can claim payment for work left unreviewed for 72 hours; either side can pause. Escrow v1 has no refund or cancel (see Known limitations).
 
 ## ✅ Verify in 2 minutes (for reviewers)
 1. **Contract:** [`CAUU2O5Z…7RD3` on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3). Live until about May 2027 (see [DEPLOYED_CONTRACT.md](DEPLOYED_CONTRACT.md)).
@@ -114,7 +115,7 @@ Standalone suites (all run offline by default via `node <file>`; pass `--live` t
 
 ### 🚀 Escrow v2 (Deployed on Testnet — Sprint 2 D1)
 
-* **Status:** DEPLOYED ON TESTNET (verified with 4 team-wallet proof flows; frontend wiring to `gigpay.tech` is pending Sprint 2 D2/D3).
+* **Status:** DEPLOYED ON TESTNET (verified with 4 team-wallet proof flows). The GigPay app funds new escrows on this contract from PR #15 (Sprint 2 D3.4).
 * **Contract ID:** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`
 * **Network:** Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim)
 * **WASM Hash (SHA-256):** `1541df04298106f9866a261a7d5ced582eab1b16408b5851d0c2e429b7659908` (`27,070` bytes optimized)
@@ -125,7 +126,7 @@ Standalone suites (all run offline by default via `node <file>`; pass `--live` t
 
 ### 📦 Escrow v1 (Kept for existing payments only)
 
-* **Status:** KEPT FOR EXISTING PAYMENTS ONLY. Live `gigpay.tech` and every historical escrow counted in [EVIDENCE_TABLE.md](EVIDENCE_TABLE.md) still use this contract until D2/D3 frontend wiring lands.
+* **Status:** KEPT FOR EXISTING PAYMENTS ONLY. Every historical escrow counted in [EVIDENCE_TABLE.md](EVIDENCE_TABLE.md) is on this contract. Since PR #15 (Sprint 2 D3.4) the GigPay app funds no new escrows here; escrows already funded on v1 still release through it.
 * **Contract ID:** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
 * **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 * **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
