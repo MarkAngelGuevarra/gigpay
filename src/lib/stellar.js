@@ -350,17 +350,28 @@ export const V1_ESCROW_CONTRACT_ID = 'CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPA
 export const V2_ESCROW_CONTRACT_ID = 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
 export const DEFAULT_TESTNET_CONTRACT_ID = V1_ESCROW_CONTRACT_ID;
 export const GIGPAY_ESCROW_CONTRACT_ID = String(getEnvVar('VITE_GIGPAY_ESCROW_CONTRACT_ID', DEFAULT_TESTNET_CONTRACT_ID)).trim() || DEFAULT_TESTNET_CONTRACT_ID;
-export const SUPPORTED_ESCROW_CONTRACT_IDS = new Set([
-  V1_ESCROW_CONTRACT_ID,
-  V2_ESCROW_CONTRACT_ID,
-  GIGPAY_ESCROW_CONTRACT_ID,
-]);
-export const resolveTaskContractId = (task) =>
-  (task && typeof task === 'object' && typeof task.contract_id === 'string' && task.contract_id.trim())
-    ? task.contract_id.trim()
-    : V1_ESCROW_CONTRACT_ID;
-export const resolveTaskContractVersion = (task) =>
-  resolveTaskContractId(task) === V1_ESCROW_CONTRACT_ID ? 'v1' : 'v2';
+// Fail-closed allowlist: Testnet trusts only the published v1 and v2 escrows. A custom contract from
+// VITE_GIGPAY_ESCROW_CONTRACT_ID is trusted only on a local STANDALONE network.
+export const SUPPORTED_ESCROW_CONTRACT_IDS = new Set(
+  IS_LOCAL_NETWORK
+    ? [V1_ESCROW_CONTRACT_ID, V2_ESCROW_CONTRACT_ID, GIGPAY_ESCROW_CONTRACT_ID]
+    : [V1_ESCROW_CONTRACT_ID, V2_ESCROW_CONTRACT_ID]
+);
+/**
+ * Contract a task row is bound to. A missing contract_id means a legacy v1 row. Any contract_id that is
+ * not on SUPPORTED_ESCROW_CONTRACT_IDS returns null, so callers never read from or sign for it.
+ */
+export const resolveTaskContractId = (task) => {
+  const raw = task && typeof task === 'object' && typeof task.contract_id === 'string' ? task.contract_id.trim() : '';
+  if (!raw) return V1_ESCROW_CONTRACT_ID;
+  return SUPPORTED_ESCROW_CONTRACT_IDS.has(raw) ? raw : null;
+};
+/** 'v1' | 'v2' | 'unsupported' */
+export const resolveTaskContractVersion = (task) => {
+  const id = resolveTaskContractId(task);
+  if (id === null) return 'unsupported';
+  return id === V1_ESCROW_CONTRACT_ID ? 'v1' : 'v2';
+};
 export const SOROBAN_RPC_URL = sanitizeStellarEndpoint(getEnvVar('VITE_SOROBAN_RPC_URL', DEFAULT_SOROBAN_RPC_URL), DEFAULT_SOROBAN_RPC_URL);
 
 const rawPassphrase = getEnvVar('VITE_STELLAR_NETWORK_PASSPHRASE', '').trim();

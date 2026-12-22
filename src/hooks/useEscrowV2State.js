@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveTaskContractId, resolveTaskContractVersion, isOfflineMode } from '../lib/stellar.js';
-import { getV2Task, deriveV2ActionState } from '../lib/escrowV2.js';
+import { getV2Task, deriveV2ActionState, checkV2TaskBinding } from '../lib/escrowV2.js';
 
 export const V2_POLL_INTERVAL_MS = 20_000;
 export const V2_REFRESH_EVENT = 'gigpay:v2-task-refresh';
@@ -38,7 +38,9 @@ export const useEscrowV2State = (
     nowSecs = null,
   } = {}
 ) => {
-  const isV2 = Boolean(task && resolveTaskContractVersion(task) === 'v2');
+  const contractVersion = task ? resolveTaskContractVersion(task) : null;
+  const isUnsupportedContract = contractVersion === 'unsupported';
+  const isV2 = contractVersion === 'v2';
   const contractId = isV2 ? resolveTaskContractId(task) : null;
   const onChainTaskId = isV2 && task?.on_chain_task_id != null ? Number(task.on_chain_task_id) : null;
   const active = Boolean(enabled && isV2 && onChainTaskId && !isOfflineMode());
@@ -126,15 +128,29 @@ export const useEscrowV2State = (
 
   const effectiveNow = nowSecs != null ? nowSecs : tickNow;
 
-  const actions = useMemo(() => {
+  const mismatchError = useMemo(() => {
+    // Rows bound to a contract outside SUPPORTED_ESCROW_CONTRACT_IDS are never read or acted on.
+    if (isUnsupportedContract) {
+      return 'This task points to an escrow contract GigPay does not support. Actions are disabled.';
+    }
     if (!active || !onChainTask) return null;
-    return deriveV2ActionState(onChainTask, viewerWallet, effectiveNow);
-  }, [active, onChainTask, viewerWallet, effectiveNow]);
+    return checkV2TaskBinding(task, onChainTask);
+  }, [isUnsupportedContract, active, onChainTask, task]);
 
-  const actionsDisabled = active && (loading || Boolean(error) || !onChainTask);
+  const actions = useMemo(() => {
+    if (!active || !onChainTask || mismatchError) return null;
+    return deriveV2ActionState(onChainTask, viewerWallet, effectiveNow);
+  }, [active, onChainTask, mismatchError, viewerWallet, effectiveNow]);
+
+  const actionsDisabled =
+    isUnsupportedContract ||
+    Boolean(mismatchError) ||
+    (active && (loading || Boolean(error) || !onChainTask));
 
   return {
     isV2,
+    isUnsupportedContract,
+    mismatchError,
     contractId,
     onChainTaskId,
     onChainTask,

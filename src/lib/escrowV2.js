@@ -2,8 +2,8 @@
  * Pure-ESM Soroban Escrow v2 adapter (contracts/gigpay_escrow_v2).
  *
  * Uses @stellar/stellar-sdk + Web Crypto SHA-256 directly (zero Node `buffer` polyfill so Vite
- * production builds stay lightweight and polyfill-free). Every network call accepts explicit
- * { contractId, networkPassphrase, server } overrides so Mainnet is a pure config flip post-audit.
+ * production builds stay lightweight and polyfill-free). Network calls accept { contractId,
+ * networkPassphrase, server } overrides for tests and local networks; GigPay runs on Stellar Testnet only.
  */
 
 import * as StellarSdk from '@stellar/stellar-sdk';
@@ -256,6 +256,7 @@ export const deriveV2ActionState = (onChainTask, viewerWallet, nowSecs = Math.fl
     statusName: null,
     canCancel: false,
     canAccept: false,
+    arbitratorBlocked: false,
     canSubmitWork: false,
     canApprove: false,
     canClaimDeliveryTimeout: false,
@@ -294,6 +295,10 @@ export const deriveV2ActionState = (onChainTask, viewerWallet, nowSecs = Math.fl
     Boolean(onChainTask.proposalProposer) &&
     onChainTask.proposalClientStroops !== null &&
     onChainTask.proposalFreelancerStroops !== null;
+
+  // Testnet pilot runs in non-custodial two-party mode (docs/CONTRACT_V2_SPEC.md). An escrow funded with an
+  // arbitrator lets a third address rule on the split after a dispute, so GigPay never offers to accept one.
+  const arbitratorBlocked = Boolean(onChainTask.arbitrator);
 
   let countdown = null;
   if (statusName === 'Funded') {
@@ -341,7 +346,8 @@ export const deriveV2ActionState = (onChainTask, viewerWallet, nowSecs = Math.fl
     role,
     statusName,
     canCancel: isClient && statusName === 'Funded',
-    canAccept: isFreelancer && statusName === 'Funded' && now <= onChainTask.acceptDeadline,
+    canAccept: isFreelancer && !arbitratorBlocked && statusName === 'Funded' && now <= onChainTask.acceptDeadline,
+    arbitratorBlocked,
     canSubmitWork: isFreelancer && (
       (statusName === 'Accepted' && now <= onChainTask.deliveryDeadline) ||
       (statusName === 'Submitted' && onChainTask.reviewDeadline != null && now <= onChainTask.reviewDeadline && remainingRevisions > 0)
@@ -363,6 +369,38 @@ export const deriveV2ActionState = (onChainTask, viewerWallet, nowSecs = Math.fl
     remainingDisputes,
     countdown,
   };
+};
+
+/**
+ * Fail-closed check that a Supabase task row describes the same escrow as the live v2 task it points to.
+ * v2 fund_task fixes amount, client and freelancer at funding time, so any difference (or a missing DB
+ * value) means the row cannot be trusted and every action must stay disabled.
+ * Returns null when they match, or a plain-language message naming the first mismatched field.
+ */
+export const checkV2TaskBinding = (task, onChainTask) => {
+  if (!task || !onChainTask) return 'Live escrow details are not available yet.';
+
+  let dbStroops = null;
+  try {
+    dbStroops = parseXlmToStroops(task.amount);
+  } catch {
+    dbStroops = null;
+  }
+  if (dbStroops === null || dbStroops !== onChainTask.amountStroops) {
+    return 'The task amount in GigPay does not match the amount locked on-chain. Actions are disabled.';
+  }
+
+  const dbClient = typeof task.client_wallet === 'string' ? task.client_wallet.trim() : '';
+  if (!dbClient || dbClient !== onChainTask.client) {
+    return 'The client wallet in GigPay does not match the wallet that funded this escrow on-chain. Actions are disabled.';
+  }
+
+  const dbFreelancer = typeof task.freelancer_wallet === 'string' ? task.freelancer_wallet.trim() : '';
+  if (!dbFreelancer || dbFreelancer !== onChainTask.freelancer) {
+    return 'The freelancer wallet in GigPay does not match the payout wallet fixed on-chain. Actions are disabled.';
+  }
+
+  return null;
 };
 
 // Default read-only simulation account (never signs or spends gas).
@@ -443,10 +481,21 @@ export const getV2Task = async (onChainTaskId, opts = {}) => {
   return res ? normalizeV2Task(res.retval) : null;
 };
 
-/** Reverse-scans from get_task_counter() down at most maxScan (default 20) for Confirming recovery. */
+export const V2_RECOVERY_SCAN_LIMIT = 100;
+export const V2_RECOVERY_SCAN_BATCH = 10;
+
+/**
+ * Reverse-scans from get_task_counter() down at most maxScan (default 100) for Confirming recovery,
+ * reading batchSize tasks at a time. Returns an ID only when exactly one Funded escrow matches.
+ */
 export const findFundedV2EscrowId = async (
   { clientWallet, freelancerWallet, amount, tokenAddress = NATIVE_SAC_CONTRACT_ID },
-  { readCounter = getV2TaskCounter, readTask = getV2Task, maxScan = 20 } = {}
+  {
+    readCounter = getV2TaskCounter,
+    readTask = getV2Task,
+    maxScan = V2_RECOVERY_SCAN_LIMIT,
+    batchSize = V2_RECOVERY_SCAN_BATCH,
+  } = {}
 ) => {
   let stroops = null;
   try {
@@ -457,20 +506,26 @@ export const findFundedV2EscrowId = async (
   if (!clientWallet || !freelancerWallet || stroops === null) return null;
   const counter = Number(await readCounter());
   if (!Number.isInteger(counter) || counter <= 0) return null;
-  const floor = Math.max(1, counter - maxScan + 1);
+  const floor = Math.max(1, counter - Math.max(1, Math.floor(maxScan)) + 1);
+  const step = Math.max(1, Math.floor(batchSize));
   const matches = [];
-  for (let id = counter; id >= floor; id--) {
-    const t = await readTask(id);
-    if (!t) continue;
-    if (
-      t.client === clientWallet &&
-      t.freelancer === freelancerWallet &&
-      t.amountStroops === stroops &&
-      t.token === tokenAddress &&
-      t.statusName === 'Funded'
-    ) {
-      matches.push(id);
-    }
+  for (let top = counter; top >= floor; top -= step) {
+    const ids = [];
+    for (let id = top; id >= Math.max(floor, top - step + 1); id--) ids.push(id);
+    const tasks = await Promise.all(ids.map((id) => readTask(id)));
+    tasks.forEach((t, i) => {
+      if (
+        t &&
+        t.client === clientWallet &&
+        t.freelancer === freelancerWallet &&
+        t.amountStroops === stroops &&
+        t.token === tokenAddress &&
+        t.statusName === 'Funded'
+      ) {
+        matches.push(ids[i]);
+      }
+    });
+    if (matches.length > 1) return null;
   }
   return matches.length === 1 ? matches[0] : null;
 };
@@ -648,12 +703,42 @@ export const submitV2SubmitWork = async ({ freelancerAddress, taskId, proofHash,
   });
 };
 
+export const APPROVE_PROOF_REQUIRED_MESSAGE =
+  'Review the latest submitted work before approving. GigPay could not confirm which deliverable you are approving, so nothing was sent.';
+export const APPROVE_LIVE_READ_FAILED_MESSAGE =
+  "GigPay couldn't confirm this escrow's live on-chain state, so nothing was sent and no money moved. Refresh and try again.";
+
+/**
+ * Releases a v2 escrow. Before signing, reads the live task: when it is Submitted, expectedProofHash is
+ * required and must equal the on-chain proof, so a revision landing between review and approval can never
+ * be paid by mistake (the contract skips its own check when None is passed). Fails closed if the read fails.
+ */
 export const submitV2ApproveTask = async (
   { clientAddress, taskId, expectedProofHash = null, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false },
-  deps = {}
+  { readTask = getV2Task, ...deps } = {}
 ) => {
   const id = toU64TaskId(taskId);
   if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+
+  const expectedHex = expectedProofHash
+    ? (expectedProofHash instanceof Uint8Array ? bytesToHex(expectedProofHash) : bytesToHex(String(expectedProofHash)))
+    : null;
+  if (expectedProofHash && !expectedHex) throw new Error('Hash must be a 64-character hex string (32 bytes).');
+
+  if (!(offlineDemo || isOfflineMode())) {
+    let live = null;
+    try {
+      live = await readTask(id, { contractId });
+    } catch {
+      throw new Error(APPROVE_LIVE_READ_FAILED_MESSAGE);
+    }
+    if (!live) throw new Error(APPROVE_LIVE_READ_FAILED_MESSAGE);
+    if (live.statusName === 'Submitted') {
+      if (!expectedHex) throw new Error(APPROVE_PROOF_REQUIRED_MESSAGE);
+      if (live.proofHashHex !== expectedHex) throw new Error(V2_ERROR_MAP[24].message);
+    }
+  }
+
   return invokeTaskAction({
     method: 'approve_task',
     signerAddress: clientAddress,
