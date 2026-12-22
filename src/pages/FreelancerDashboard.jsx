@@ -27,6 +27,7 @@ import { isNonEvidenceHash, describePayout, onChainEarnings } from '../lib/ledge
 import { safeHttpsUrl } from '../lib/taskLifecycle';
 import { buildInviteLink, shortStellarAddress } from '../lib/invite';
 import TaskProgress from '../components/TaskProgress';
+import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed } from '../components/EscrowLiveState';
 import PayQrModal from '../components/PayQrModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { getDisputeMetadata } from '../lib/disputeMetadata';
@@ -36,7 +37,7 @@ const isUuid = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 const FreelancerDashboard = () => {
   const { user, publicKey, switchRole, isSimulationMode } = useAuth();
-  const { tasks, refreshTasks, updateTaskStatus, submitProofOfWork } = useTasks();
+  const { tasks, refreshTasks, updateTaskStatus, submitProofOfWork, claimV2ReviewTimeout, claimV2Payout } = useTasks();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showPayQrModal, setShowPayQrModal] = useState(false);
   const [displayName, setDisplayName] = useState('');
@@ -99,7 +100,8 @@ const FreelancerDashboard = () => {
     .sort((a, b) => Number(isMine(b)) - Number(isMine(a)));
   const acceptedTasks = tasks.filter(
     (t) =>
-      (t.status === 'In Progress' || t.status === 'Under Review' || t.status === 'Disputed') &&
+      // Settled only exists on Escrow v2: a payout may still be waiting for this freelancer to claim.
+      (t.status === 'In Progress' || t.status === 'Under Review' || t.status === 'Disputed' || t.status === 'Settled') &&
       (t.freelancer_id === user?.id || (isSimulationMode && t.freelancer_id === 'demo-freelancer-uuid-002'))
   );
 
@@ -198,6 +200,23 @@ const FreelancerDashboard = () => {
     } finally {
       powInFlightRef.current = false;
       setIsSubmittingPoW(false);
+    }
+  };
+
+  // Escrow v2 one-step claims (review-timeout payment, settled payout).
+  const [v2ActionTaskId, setV2ActionTaskId] = useState(null);
+  const v2ActionInFlightRef = useRef(false);
+  const runV2FreelancerAction = async (action, taskId) => {
+    if (typeof action !== 'function' || v2ActionInFlightRef.current) return;
+    v2ActionInFlightRef.current = true;
+    setV2ActionTaskId(taskId);
+    try {
+      await action(taskId);
+    } catch (err) {
+      addToast(err?.message || String(err), 'error');
+    } finally {
+      v2ActionInFlightRef.current = false;
+      setV2ActionTaskId(null);
     }
   };
 
@@ -407,12 +426,17 @@ const FreelancerDashboard = () => {
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            {availableTasks.map((task) => {
+            {availableTasks.map((task) => (
+              <EscrowLiveState key={task.id} task={task} viewerWallet={publicKey}>
+              {(live) => {
               const payout = describePayout(task, publicKey);
               const fundedOnChain = !isNonEvidenceHash(task.tx_hash) && !task.is_simulated;
               const paysMe = isMine(task);
+              // Escrow v2: Accept follows the live escrow (still Funded, accept window open, no arbitrator).
+              const canAcceptNow = v2ActionAllowed(live, task, 'canAccept', payout.canAccept);
+              const arbitratorBlocked = Boolean(live.actions?.arbitratorBlocked);
               return (
-                <article key={task.id} className="gp-card flex flex-col gap-4 p-5">
+                <article className="gp-card flex flex-col gap-4 p-5">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -447,15 +471,21 @@ const FreelancerDashboard = () => {
                       </div>
                       <button
                         type="button"
-                        className={payout.canAccept ? 'gp-btn gp-btn-primary' : 'gp-btn gp-btn-secondary'}
+                        className={canAcceptNow ? 'gp-btn gp-btn-primary' : 'gp-btn gp-btn-secondary'}
                         onClick={() => handleAcceptWork(task.id)}
-                        disabled={!publicKey || isAccepting || !payout.canAccept}
+                        disabled={!publicKey || isAccepting || !canAcceptNow}
                         title={
                           !publicKey
                             ? 'Connect wallet to accept work'
                             : !payout.canAccept
                               ? 'This payment is reserved for another freelancer'
-                              : ''
+                              : arbitratorBlocked
+                                ? 'This escrow names an arbitrator, which the Testnet pilot does not allow'
+                                : !canAcceptNow
+                                  ? live.actions && live.actions.role !== 'freelancer'
+                                    ? "Connect this task's freelancer wallet to accept"
+                                    : 'Stellar shows this escrow can no longer be accepted'
+                                  : ''
                         }
                       >
                         {acceptingTaskId === task.id ? (
@@ -469,10 +499,18 @@ const FreelancerDashboard = () => {
                       </button>
                     </div>
                   </div>
+                  <V2LiveStatusRow live={live} task={task} />
+                  {arbitratorBlocked && (
+                    <p className="m-0 text-[12.5px] text-[var(--signal-danger)]">
+                      This escrow names an arbitrator. The Testnet pilot is two-party only, so GigPay won&apos;t accept it.
+                    </p>
+                  )}
                   <TaskProgress status={task.status} />
                 </article>
               );
-            })}
+              }}
+              </EscrowLiveState>
+            ))}
           </div>
         )}
       </section>
@@ -484,7 +522,17 @@ const FreelancerDashboard = () => {
             Active Milestones &amp; Deliverables
           </h2>
           <div className="flex flex-col gap-4">
-            {acceptedTasks.map((task) => {
+            {acceptedTasks.map((task) => (
+              <EscrowLiveState key={task.id} task={task} viewerWallet={publicKey}>
+              {(live) => {
+              const isV2 = live.isV2 || live.isUnsupportedContract;
+              const isSettled = task.status === 'Settled';
+              // v1: proof can be (re)attached while In Progress or Under Review. v2: only while Stellar
+              // accepts submit_work (before the deadline, under 5 submissions in total).
+              const canSubmitProof = v2ActionAllowed(live, task, 'canSubmitWork', !isSettled);
+              const canClaimReview = isV2 && v2ActionAllowed(live, task, 'canClaimReviewTimeout', false);
+              const canClaimPayout = isV2 && v2ActionAllowed(live, task, 'canClaimPayout', false);
+              const v2Busy = v2ActionTaskId === task.id;
               const isDisputed = task.status === 'Disputed';
               const dispute = getDisputeMetadata(task);
               const safeGithubUrl = safeHttpsUrl(task.github_pr_url);
@@ -495,7 +543,6 @@ const FreelancerDashboard = () => {
 
               return (
                 <article
-                  key={task.id}
                   className={`gp-card flex flex-col gap-4 p-5 ${isDisputed ? 'gp-card--disputed' : ''}`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-4">
@@ -513,10 +560,12 @@ const FreelancerDashboard = () => {
                         >
                           {isDisputed ? <ShieldAlert size={13} /> : <CheckCircle size={13} />}
                           {isDisputed
-                            ? 'Release paused (app-level)'
-                            : task.status === 'Under Review'
-                              ? 'Under review'
-                              : 'In progress'}
+                            ? (isV2 ? 'Paused on Stellar (dispute)' : 'Release paused (app-level)')
+                            : isSettled
+                              ? 'Settled'
+                              : task.status === 'Under Review'
+                                ? 'Under review'
+                                : 'In progress'}
                         </span>
                       </div>
                       <div className="mt-1 text-[13px] text-[var(--text-muted)]">
@@ -529,10 +578,12 @@ const FreelancerDashboard = () => {
                     </div>
                   </div>
 
+                  <V2LiveStatusRow live={live} task={task} />
+
                   {isDisputed && (
                     <div className="rounded-xl border border-[var(--signal-danger-border)] bg-[var(--signal-danger-bg)] p-3.5 text-[13px]">
                       <div className="font-semibold text-[var(--signal-danger)]">
-                        Release paused (app-level): {task.dispute_reason || 'reason not recorded'}
+                        {isV2 ? 'Paused on Stellar' : 'Release paused (app-level)'}: {task.dispute_reason || 'reason not recorded'}
                       </div>
                       <div data-testid="dispute-metadata" className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
                         <strong>Disputed:</strong> {dispute.raisedAt || 'time not recorded'} by {dispute.raisedBy}
@@ -585,7 +636,35 @@ const FreelancerDashboard = () => {
 
                   <TaskProgress status={task.status} />
 
-                  {isDisputed ? (
+                  {(canClaimReview || canClaimPayout) && (
+                    <div data-testid="v2-freelancer-claims" className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3.5">
+                      {canClaimReview && (
+                        <button
+                          type="button"
+                          className="gp-btn gp-btn-money"
+                          disabled={v2Busy}
+                          onClick={() => runV2FreelancerAction(claimV2ReviewTimeout, task.id)}
+                          title="Your client didn't respond within the 72-hour review window"
+                        >
+                          <CheckCircle size={14} />
+                          {v2Busy ? 'Claiming…' : 'Claim Payment (review window ended)'}
+                        </button>
+                      )}
+                      {canClaimPayout && (
+                        <button
+                          type="button"
+                          className="gp-btn gp-btn-money"
+                          disabled={v2Busy}
+                          onClick={() => runV2FreelancerAction(claimV2Payout, task.id)}
+                        >
+                          <CheckCircle size={14} />
+                          {v2Busy ? 'Claiming…' : 'Claim Payout'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isSettled ? null : isDisputed ? (
                     <div className="border-t border-[var(--border-subtle)] pt-3 text-[13px] text-[var(--text-muted)]">
                       Proof of work is paused while this dispute is open. Once your client resolves it, you can submit deliverables again.
                     </div>
@@ -596,9 +675,16 @@ const FreelancerDashboard = () => {
                       </span>
                       <button
                         type="button"
-                        disabled={isSubmittingPoW}
+                        disabled={isSubmittingPoW || !canSubmitProof}
                         onClick={() => togglePowForm(task)}
                         className="gp-btn gp-btn-secondary"
+                        title={
+                          canSubmitProof
+                            ? undefined
+                            : live.actions && live.actions.role !== 'freelancer'
+                              ? "Connect this task's freelancer wallet to submit work"
+                              : 'Stellar is not accepting a new submission for this escrow right now'
+                        }
                       >
                         <UploadCloud size={15} />
                         {hasProof ? 'Update Proof of Work' : 'Attach Proof of Work Deliverables'}
@@ -607,7 +693,7 @@ const FreelancerDashboard = () => {
                     </div>
                   )}
 
-                  {isExpanded && !isDisputed && (
+                  {isExpanded && !isDisputed && !isSettled && canSubmitProof && (
                     <div className="mt-1 flex flex-col gap-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h5 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
@@ -705,7 +791,9 @@ const FreelancerDashboard = () => {
                   )}
                 </article>
               );
-            })}
+              }}
+              </EscrowLiveState>
+            ))}
           </div>
         </section>
       )}

@@ -24,6 +24,7 @@ import {
   isSimulatedTxHash,
   buildExplorerTxUrl,
   parseXlmToStroops,
+  resolveTaskContractId,
   GIGPAY_ESCROW_CONTRACT_ID,
   STELLAR_NETWORK_NAME,
 } from '../lib/stellar';
@@ -33,6 +34,7 @@ import { peekInvitePayload, clearInvitePayout, shortStellarAddress } from '../li
 import { getDisputeMetadata } from '../lib/disputeMetadata';
 import { findRecentDuplicateLock, duplicateKey } from '../lib/duplicateLock';
 import TaskProgress from '../components/TaskProgress';
+import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed } from '../components/EscrowLiveState';
 import QrScannerModal from '../components/QrScannerModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { recordStudentToGoogleSheet, isGoogleSheetsSyncEnabled } from '../lib/sheetsSync';
@@ -53,6 +55,10 @@ const statusBadgeMeta = (status) => {
       return { label: 'Confirming', cls: 'gp-status gp-status--warn' };
     case 'Failed':
       return { label: 'Failed', cls: 'gp-status gp-status--danger' };
+    case 'Refunded':
+      return { label: 'Refunded', cls: 'gp-status' };
+    case 'Settled':
+      return { label: 'Settled', cls: 'gp-status gp-status--money' };
     default:
       return { label: 'Funded', cls: 'gp-status gp-status--money' };
   }
@@ -60,7 +66,17 @@ const statusBadgeMeta = (status) => {
 
 const ClientDashboard = () => {
   const { user, publicKey, connectTesterWallet, switchRole, isSimulationMode } = useAuth();
-  const { tasks, refreshTasks, addTask, updateTaskStatus, raiseDispute, resolveDispute } = useTasks();
+  const {
+    tasks,
+    refreshTasks,
+    addTask,
+    updateTaskStatus,
+    raiseDispute,
+    resolveDispute,
+    cancelV2Task,
+    claimV2DeliveryTimeout,
+    claimV2Payout,
+  } = useTasks();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const { addToast } = useToast();
   const navigate = useNavigate();
@@ -146,6 +162,9 @@ const ClientDashboard = () => {
   }, []);
 
   const [taskToApprove, setTaskToApprove] = useState(null);
+  // The release dialog names the contract that actually holds this task's funds (v1 or v2).
+  const releaseContractId =
+    (taskToApprove && resolveTaskContractId(taskToApprove)) || GIGPAY_ESCROW_CONTRACT_ID;
   const [confirmText, setConfirmText] = useState('');
   const [isEstimating, setIsEstimating] = useState(false);
 
@@ -182,7 +201,9 @@ const ClientDashboard = () => {
     );
   };
 
-  const initiateApproval = (taskOrId) => {
+  // v2Release: { expectedProofHash } from the live on-chain task, so the release pays for exactly the
+  // submission the client reviewed (Escrow v2 only).
+  const initiateApproval = (taskOrId, v2Release = null) => {
     if (!publicKey && typeof connectTesterWallet === 'function') {
       connectTesterWallet();
     }
@@ -198,8 +219,31 @@ const ClientDashboard = () => {
       addToast('Cannot release escrow: task must first be accepted by a freelancer.', 'warning');
       return;
     }
-    setTaskToApprove(taskObj);
+    setTaskToApprove(
+      v2Release
+        ? { ...taskObj, v2Release: true, expectedProofHash: v2Release.expectedProofHash || null }
+        : taskObj
+    );
     setConfirmText('');
+  };
+
+  // Escrow v2 one-step actions (cancel, delivery-timeout refund, payout claim).
+  const runV2ClientAction = async (action, taskId) => {
+    if (typeof action !== 'function' || isTransacting || actionInFlightRef.current) return;
+    if (!ownTasks.some((t) => t.id === taskId)) {
+      addToast('Only the client who funded this escrow can do this.', 'warning');
+      return;
+    }
+    actionInFlightRef.current = true;
+    setIsTransacting(true);
+    try {
+      await action(taskId);
+    } catch (error) {
+      addToast(error?.message || String(error), 'error');
+    } finally {
+      actionInFlightRef.current = false;
+      setIsTransacting(false);
+    }
   };
 
   const handleDisputeSubmit = async () => {
@@ -279,7 +323,11 @@ const ClientDashboard = () => {
     actionInFlightRef.current = true;
     setIsTransacting(true);
     try {
-      const result = await updateTaskStatus(targetTaskId, 'Completed');
+      const result = taskToApprove.v2Release
+        ? await updateTaskStatus(targetTaskId, 'Completed', false, {
+            expectedProofHash: taskToApprove.expectedProofHash || null,
+          })
+        : await updateTaskStatus(targetTaskId, 'Completed');
       const releaseHash = result?.alreadyReleased ? '' : result?.hash || '';
       const taskObj = taskToApprove;
       if (!isDemoAccount && isGoogleSheetsSyncEnabled()) {
@@ -596,7 +644,11 @@ const ClientDashboard = () => {
             </div>
           )}
 
-          {clientTasks.map((task) => {
+          {clientTasks.map((task) => (
+            <EscrowLiveState key={task.id} task={task} viewerWallet={publicKey}>
+            {(live) => {
+            const isV2 = live.isV2 || live.isUnsupportedContract;
+            const canV2 = (key, fallback = false) => v2ActionAllowed(live, task, key, fallback);
             const isDisputed = task.status === 'Disputed';
             const dispute = getDisputeMetadata(task, user?.id);
             const safeGithubUrl = safeHttpsUrl(task.github_pr_url);
@@ -661,12 +713,14 @@ const ClientDashboard = () => {
                   </div>
                 </div>
 
-                {/* App-level dispute notice */}
+                <V2LiveStatusRow live={live} task={task} />
+
+                {/* Dispute notice: app-level on v1, on-chain on v2 */}
                 {isDisputed && (
                   <div className="rounded-xl border border-[var(--signal-danger-border)] bg-[var(--signal-danger-bg)] p-3.5 text-[13px]">
                     <div className="flex items-center gap-2 font-semibold text-[var(--signal-danger)]">
                       <AlertTriangle size={15} />
-                      Release paused (app-level, disputed)
+                      {isV2 ? 'Paused on Stellar (dispute)' : 'Release paused (app-level, disputed)'}
                     </div>
                     <div className="mt-1.5 text-[var(--text-primary)]">
                       <strong>Reason:</strong> {task.dispute_reason || 'Not recorded'}
@@ -731,8 +785,8 @@ const ClientDashboard = () => {
 
                 <TaskProgress status={task.status} />
 
-                {/* Action Footer */}
-                {isMine && (task.status === 'In Progress' || task.status === 'Under Review' || task.status === 'Available') && (
+                {/* Action Footer (v1 escrows) */}
+                {!isV2 && isMine && (task.status === 'In Progress' || task.status === 'Under Review' || task.status === 'Available') && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3.5">
                     <span className="text-[12.5px] text-[var(--text-muted)]">
                       {task.status === 'Available'
@@ -772,7 +826,7 @@ const ClientDashboard = () => {
                   </div>
                 )}
 
-                {isMine && isDisputed && (
+                {!isV2 && isMine && isDisputed && (
                   <div className="flex justify-end border-t border-[var(--border-subtle)] pt-3.5">
                     <button
                       type="button"
@@ -785,9 +839,67 @@ const ClientDashboard = () => {
                     </button>
                   </div>
                 )}
+
+                {/* Escrow v2 actions: each button follows the live on-chain state, not the database row. */}
+                {isV2 && isMine && (
+                  canV2('canApprove') || canV2('canCancel') || canV2('canClaimDeliveryTimeout') || canV2('canClaimPayout')
+                ) && (
+                  <div data-testid="v2-client-actions" className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3.5">
+                    {canV2('canCancel') && (
+                      <button
+                        type="button"
+                        className="gp-btn gp-btn-secondary"
+                        disabled={isTransacting}
+                        onClick={() => runV2ClientAction(cancelV2Task, task.id)}
+                        title="The freelancer hasn't accepted yet, so you can take the full amount back"
+                      >
+                        <RotateCcw size={13} />
+                        Cancel &amp; Get Refund
+                      </button>
+                    )}
+                    {canV2('canClaimDeliveryTimeout') && (
+                      <button
+                        type="button"
+                        className="gp-btn gp-btn-secondary"
+                        disabled={isTransacting}
+                        onClick={() => runV2ClientAction(claimV2DeliveryTimeout, task.id)}
+                        title="The delivery deadline passed with no work submitted"
+                      >
+                        <RotateCcw size={13} />
+                        Claim Refund (deadline passed)
+                      </button>
+                    )}
+                    {canV2('canClaimPayout') && (
+                      <button
+                        type="button"
+                        className="gp-btn gp-btn-money"
+                        disabled={isTransacting}
+                        onClick={() => runV2ClientAction(claimV2Payout, task.id)}
+                      >
+                        <CheckCircle size={14} />
+                        Claim Payout
+                      </button>
+                    )}
+                    {canV2('canApprove') && (
+                      <button
+                        type="button"
+                        className="gp-btn gp-btn-money"
+                        disabled={isTransacting}
+                        onClick={() =>
+                          initiateApproval(task, { expectedProofHash: live.onChainTask?.proofHashHex || null })
+                        }
+                      >
+                        <CheckCircle size={14} />
+                        {isTransacting ? 'Processing…' : 'Approve & Release'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </article>
             );
-          })}
+            }}
+            </EscrowLiveState>
+          ))}
         </div>
 
         {/* Right: Lock New Escrow Sheet / Panel */}
@@ -1040,7 +1152,7 @@ const ClientDashboard = () => {
             <p className="mt-2 mb-4 text-[13.5px] leading-relaxed text-[var(--text-muted)]">
               Releases locked funds from Soroban contract{' '}
               <code className="gp-mono text-[var(--text-primary)]">
-                {GIGPAY_ESCROW_CONTRACT_ID.slice(0, 6)}…{GIGPAY_ESCROW_CONTRACT_ID.slice(-4)}
+                {releaseContractId.slice(0, 6)}…{releaseContractId.slice(-4)}
               </code>{' '}
               directly to the freelancer. This on-chain settlement is <strong>irreversible</strong>.
             </p>
@@ -1072,6 +1184,30 @@ const ClientDashboard = () => {
                 </span>
               )}
             </div>
+
+            {taskToApprove?.v2Release && (
+              <div
+                data-testid="release-proof-hash"
+                className="mb-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-[12.5px]"
+              >
+                <div className="mb-1 font-medium text-[var(--text-muted)]">Submission you are paying for</div>
+                {taskToApprove.expectedProofHash ? (
+                  <>
+                    <code className="gp-mono block break-all text-[12.5px] text-[var(--text-primary)]">
+                      {taskToApprove.expectedProofHash}
+                    </code>
+                    <div className="mt-1 text-[var(--text-muted)]">
+                      If the freelancer submits a newer version before you sign, Stellar rejects this release and
+                      nothing is paid. Review the new version first.
+                    </div>
+                  </>
+                ) : (
+                  <span className="text-[var(--text-muted)]">
+                    No work has been submitted yet. Releasing now pays the full amount without a submission.
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="gp-field">
               <label htmlFor="confirm-release-input" className="gp-label">
