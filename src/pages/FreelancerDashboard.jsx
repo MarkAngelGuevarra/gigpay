@@ -27,7 +27,15 @@ import { isNonEvidenceHash, describePayout, onChainEarnings } from '../lib/ledge
 import { safeHttpsUrl } from '../lib/taskLifecycle';
 import { buildInviteLink, shortStellarAddress } from '../lib/invite';
 import TaskProgress from '../components/TaskProgress';
-import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed } from '../components/EscrowLiveState';
+import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task } from '../components/EscrowLiveState';
+import {
+  PauseDisputeDialog,
+  V2DisputePanel,
+  RefundClientControl,
+  revisionsCopy,
+  liveProposal,
+  pausedByViewer,
+} from '../components/V2DisputeControls';
 import PayQrModal from '../components/PayQrModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { getDisputeMetadata } from '../lib/disputeMetadata';
@@ -37,7 +45,19 @@ const isUuid = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 const FreelancerDashboard = () => {
   const { user, publicKey, switchRole, isSimulationMode } = useAuth();
-  const { tasks, refreshTasks, updateTaskStatus, submitProofOfWork, claimV2ReviewTimeout, claimV2Payout } = useTasks();
+  const {
+    tasks,
+    refreshTasks,
+    updateTaskStatus,
+    submitProofOfWork,
+    raiseDispute,
+    resolveDispute,
+    claimV2ReviewTimeout,
+    claimV2Payout,
+    refundV2ByFreelancer,
+    proposeV2Settlement,
+    acceptV2Settlement,
+  } = useTasks();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showPayQrModal, setShowPayQrModal] = useState(false);
   const [displayName, setDisplayName] = useState('');
@@ -205,20 +225,49 @@ const FreelancerDashboard = () => {
     }
   };
 
-  // Escrow v2 one-step claims (review-timeout payment, settled payout).
+  // Escrow v2 actions: action(taskId, ...args). Returns true when it went through, false when it was
+  // refused or failed (the error is shown here), so inline forms can stay open after a failure.
   const [v2ActionTaskId, setV2ActionTaskId] = useState(null);
   const v2ActionInFlightRef = useRef(false);
-  const runV2FreelancerAction = async (action, taskId) => {
-    if (typeof action !== 'function' || v2ActionInFlightRef.current) return;
+  const runV2FreelancerAction = async (action, taskId, ...args) => {
+    if (typeof action !== 'function' || v2ActionInFlightRef.current) return false;
     v2ActionInFlightRef.current = true;
     setV2ActionTaskId(taskId);
     try {
-      await action(taskId);
+      await action(taskId, ...args);
+      return true;
     } catch (err) {
       addToast(err?.message || String(err), 'error');
+      return false;
     } finally {
       v2ActionInFlightRef.current = false;
       setV2ActionTaskId(null);
+    }
+  };
+
+  // Escrow v2 Pause & Dispute (raise_dispute) confirmation.
+  const [v2DisputeTarget, setV2DisputeTarget] = useState(null); // { id, title, remainingDisputes, simulated }
+  const [v2DisputeReason, setV2DisputeReason] = useState('');
+  const openV2Dispute = (task, remainingDisputes) => {
+    setV2DisputeReason('');
+    setV2DisputeTarget({
+      id: task.id,
+      title: task.title,
+      remainingDisputes: Number.isFinite(remainingDisputes) ? remainingDisputes : null,
+      simulated: isSimulatedV2Task(task),
+    });
+  };
+  const closeV2Dispute = () => {
+    if (v2ActionInFlightRef.current) return;
+    setV2DisputeTarget(null);
+    setV2DisputeReason('');
+  };
+  const submitV2Dispute = async () => {
+    if (!v2DisputeTarget) return;
+    const ok = await runV2FreelancerAction(raiseDispute, v2DisputeTarget.id, v2DisputeReason);
+    if (ok) {
+      setV2DisputeTarget(null);
+      setV2DisputeReason('');
     }
   };
 
@@ -542,6 +591,25 @@ const FreelancerDashboard = () => {
               const safeLoomUrl = safeHttpsUrl(task.loom_url);
               const hasProof = task.proof_attached || safeGithubUrl || safeDocUrl || safeLoomUrl;
               const isExpanded = expandedPoWTask === task.id;
+              // Escrow v2 escrow controls. Database-status fallbacks apply to simulated Testnet tasks only.
+              const simulatedV2 = isSimulatedV2Task(task);
+              const canV2 = (key, fallback = false) => isV2 && v2ActionAllowed(live, task, key, fallback);
+              const canPause = canV2('canRaiseDispute', task.status === 'In Progress' || task.status === 'Under Review');
+              const canRefund = canV2(
+                'canRefundByFreelancer',
+                task.status === 'In Progress' || task.status === 'Under Review' || task.status === 'Disputed'
+              );
+              const canResume = canV2('canResolveDispute', isDisputed && task.disputed_by === user?.id);
+              const canProposeSplit = canV2('canProposeSettlement');
+              const canAcceptSplit = canV2('canAcceptSettlement');
+              const freelancerRevisionsNote =
+                isV2 && live.onChainTask && live.actions?.role === 'freelancer'
+                  ? revisionsCopy({
+                      role: 'freelancer',
+                      statusName: live.onChainTask.statusName,
+                      revisionCount: live.onChainTask.revisionCount,
+                    })
+                  : null;
 
               return (
                 <article
@@ -591,6 +659,27 @@ const FreelancerDashboard = () => {
                         <strong>Disputed:</strong> {dispute.raisedAt || 'time not recorded'} by {dispute.raisedBy}
                       </div>
                     </div>
+                  )}
+
+                  {isV2 && isDisputed && (
+                    <V2DisputePanel
+                      amount={task.amount}
+                      otherParty="client"
+                      pausedByMe={pausedByViewer({
+                        onChainTask: live.onChainTask,
+                        viewerWallet: publicKey,
+                        task,
+                        userId: user?.id,
+                        simulated: simulatedV2,
+                      })}
+                      can={{ resume: canResume, propose: canProposeSplit, accept: canAcceptSplit, refund: canRefund }}
+                      proposal={liveProposal(live.onChainTask, publicKey)}
+                      busy={v2Busy}
+                      onResume={() => runV2FreelancerAction(resolveDispute, task.id)}
+                      onProposeSplit={(split) => runV2FreelancerAction(proposeV2Settlement, task.id, split)}
+                      onAcceptSplit={() => runV2FreelancerAction(acceptV2Settlement, task.id, live.onChainTask)}
+                      onRefund={() => runV2FreelancerAction(refundV2ByFreelancer, task.id)}
+                    />
                   )}
 
                   {!isDisputed && dispute.resolvedAt && (
@@ -668,12 +757,14 @@ const FreelancerDashboard = () => {
 
                   {isSettled ? null : isDisputed ? (
                     <div className="border-t border-[var(--border-subtle)] pt-3 text-[13px] text-[var(--text-muted)]">
-                      Proof of work is paused while this dispute is open. Once your client resolves it, you can submit deliverables again.
+                      {isV2
+                        ? 'New submissions are blocked while the escrow is paused on Stellar.'
+                        : 'Proof of work is paused while this dispute is open. Once your client resolves it, you can submit deliverables again.'}
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3.5">
-                      <span className="text-[12.5px] text-[var(--text-muted)]">
-                        Attach at least one deliverable link before requesting release.
+                      <span data-testid={freelancerRevisionsNote ? 'v2-revisions-note' : undefined} className="text-[12.5px] text-[var(--text-muted)]">
+                        {freelancerRevisionsNote || 'Attach at least one deliverable link before requesting release.'}
                       </span>
                       <button
                         type="button"
@@ -791,6 +882,30 @@ const FreelancerDashboard = () => {
                       </div>
                     </div>
                   )}
+
+                  {isV2 && !isDisputed && !isSettled && (canPause || canRefund) && (
+                    <div data-testid="v2-freelancer-escrow-controls" className="flex flex-wrap items-center justify-end gap-2">
+                      {canRefund && (
+                        <RefundClientControl
+                          amount={task.amount}
+                          busy={v2Busy}
+                          onConfirm={() => runV2FreelancerAction(refundV2ByFreelancer, task.id)}
+                        />
+                      )}
+                      {canPause && (
+                        <button
+                          type="button"
+                          className="gp-btn gp-btn-danger"
+                          disabled={v2Busy}
+                          onClick={() => openV2Dispute(task, live.actions?.remainingDisputes)}
+                          title="Freezes the escrow on Stellar. You'll see exactly what that means before you sign."
+                        >
+                          <ShieldAlert size={14} />
+                          Pause &amp; Dispute
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </article>
               );
               }}
@@ -801,6 +916,19 @@ const FreelancerDashboard = () => {
       )}
 
       {/* Branded QR Ph-Grade Save-to-Photos Pay QR Modal */}
+      <PauseDisputeDialog
+        open={Boolean(v2DisputeTarget)}
+        role="freelancer"
+        taskTitle={v2DisputeTarget?.title}
+        remainingDisputes={v2DisputeTarget?.remainingDisputes ?? null}
+        reason={v2DisputeReason}
+        onReasonChange={setV2DisputeReason}
+        onConfirm={submitV2Dispute}
+        onCancel={closeV2Dispute}
+        busy={Boolean(v2DisputeTarget && v2ActionTaskId === v2DisputeTarget.id)}
+        simulated={Boolean(v2DisputeTarget?.simulated)}
+      />
+
       <PayQrModal
         isOpen={showPayQrModal}
         onClose={() => setShowPayQrModal(false)}

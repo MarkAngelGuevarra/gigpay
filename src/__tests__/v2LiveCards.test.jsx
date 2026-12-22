@@ -34,6 +34,9 @@ const mockTaskState = {
   claimV2DeliveryTimeout: vi.fn(async () => ({})),
   claimV2ReviewTimeout: vi.fn(async () => ({})),
   claimV2Payout: vi.fn(async () => ({})),
+  refundV2ByFreelancer: vi.fn(async () => ({})),
+  proposeV2Settlement: vi.fn(async () => ({})),
+  acceptV2Settlement: vi.fn(async () => ({})),
 };
 
 // Live state per task id, set by each test.
@@ -78,6 +81,15 @@ const loadingLive = () => ({
   actionsDisabled: true,
 });
 
+// The freelancer dashboard looks up the display name in Supabase; unit tests never touch the network.
+vi.mock('../lib/supabase', () => {
+  const query = {
+    select: () => query,
+    eq: () => query,
+    single: async () => ({ data: null, error: null }),
+  };
+  return { supabase: { from: () => query } };
+});
 vi.mock('../context/AuthContext', () => ({ useAuth: () => mockAuthState }));
 vi.mock('../context/TaskContext', () => ({ useTasks: () => mockTaskState }));
 // Options each card passed to the hook, by task id (checks that simulated tasks are never read).
@@ -344,5 +356,159 @@ describe('Freelancer cards on Escrow v2', () => {
     renderFreelancer();
     expect(screen.queryByText('Refunded by freelancer')).toBeNull();
     expect(screen.queryByText('Already claimed')).toBeNull();
+  });
+});
+
+// Sprint 2 D3.4 Commit 3: revisions copy, Pause & Dispute, resume, split and freelancer refund on the cards.
+describe('Escrow v2 disputes and revisions on the client card', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+    liveById = {};
+    hookOptionsById = {};
+    mockAuthState.user = { id: CLIENT_ID, email: 'client-test@example.com' };
+    mockAuthState.publicKey = CLIENT_WALLET;
+  });
+
+  it('shows the submission count and pauses only after the confirmation', async () => {
+    mockTaskState.tasks = [v2Task()];
+    liveById['t-v2'] = loadedLive(
+      'Submitted',
+      { role: 'client', canApprove: true, canRaiseDispute: true, remainingDisputes: 3 },
+      { proofHashHex: PROOF, revisionCount: 2 }
+    );
+    renderClient();
+    expect(screen.getByTestId('v2-revisions-note')).toHaveTextContent('Submission 2 of 5. Need changes? Message the freelancer');
+
+    fireEvent.click(screen.getByRole('button', { name: /Pause & Dispute/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Pause & Dispute' });
+    expect(dialog).toHaveTextContent('You have 3 left, so 2 after this one.');
+    // The v1 app-level modal is not used for v2.
+    expect(screen.queryByRole('dialog', { name: 'Raise Escrow Dispute' })).toBeNull();
+    expect(mockTaskState.raiseDispute).not.toHaveBeenCalled();
+
+    const confirm = screen.getByRole('button', { name: 'Pause escrow on Stellar' });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Reason for pausing/), { target: { value: 'Logo colours do not match the brief' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Pause escrow on Stellar' }));
+    await waitFor(() =>
+      expect(mockTaskState.raiseDispute).toHaveBeenCalledWith('t-v2', 'Logo colours do not match the brief')
+    );
+  });
+
+  it('lets the client resume, see the live split offer and accept it after a second click', async () => {
+    mockTaskState.tasks = [v2Task({ status: 'Disputed', dispute_reason: 'Wrong format' })];
+    liveById['t-v2'] = loadedLive(
+      'Disputed',
+      { canResolveDispute: true, canProposeSettlement: true, canAcceptSettlement: true, countdown: null },
+      {
+        disputedBy: CLIENT_WALLET,
+        proposalProposer: FREELANCER_WALLET,
+        proposalClientStroops: 40_000_000n,
+        proposalFreelancerStroops: 60_000_000n,
+        proposalNonce: 2,
+      }
+    );
+    renderClient();
+    const panel = screen.getByTestId('v2-dispute-panel');
+    expect(panel).toHaveTextContent('You paused this escrow.');
+    expect(panel).toHaveTextContent('There is no automatic timeout.');
+    expect(screen.getByTestId('v2-split-offer')).toHaveTextContent(
+      'Split offer on Stellar (from the freelancer): client gets 4 XLM, freelancer gets 6 XLM.'
+    );
+    // v1 copy does not apply to an on-chain pause.
+    expect(screen.queryByText(/Release stays paused until the client who raised the dispute resolves it/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Resolve Dispute/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Accept this split…' }));
+    expect(mockTaskState.acceptV2Settlement).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Yes, accept this split/ }));
+    await waitFor(() =>
+      expect(mockTaskState.acceptV2Settlement).toHaveBeenCalledWith('t-v2', liveById['t-v2'].onChainTask)
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Resume escrow/ }));
+    await waitFor(() => expect(mockTaskState.resolveDispute).toHaveBeenCalledWith('t-v2'));
+  });
+
+  it('sends a split that adds up to the escrow and keeps the form after a failure', async () => {
+    mockTaskState.tasks = [v2Task({ status: 'Disputed' })];
+    liveById['t-v2'] = loadedLive('Disputed', { canProposeSettlement: true }, { disputedBy: FREELANCER_WALLET });
+    mockTaskState.proposeV2Settlement.mockRejectedValueOnce(new Error('Wallet rejected the request. Nothing was sent.'));
+    renderClient();
+    expect(screen.getByTestId('v2-dispute-panel')).toHaveTextContent('The freelancer paused this escrow.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Offer a split…' }));
+    const input = screen.getByLabelText(/Freelancer gets \(XLM\), out of 10 XLM/);
+    fireEvent.change(input, { target: { value: '11' } });
+    expect(screen.getByText('The freelancer can get at most 10 XLM.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send split offer' })).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: '2.5' } });
+    expect(screen.getByText(/Client gets 7\.5 XLM\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Send split offer' }));
+    await waitFor(() =>
+      expect(mockTaskState.proposeV2Settlement).toHaveBeenCalledWith('t-v2', { clientAmount: '7.5', freelancerAmount: '2.5' })
+    );
+    // The wallet refused, so the form and the typed amount are still there.
+    await waitFor(() => expect(screen.getByLabelText(/Freelancer gets \(XLM\)/)).toHaveValue('2.5'));
+  });
+});
+
+describe('Escrow v2 disputes, refunds and revisions on the freelancer card', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+    liveById = {};
+    hookOptionsById = {};
+    mockAuthState.user = { id: FREELANCER_ID, email: 'freelancer-test@example.com' };
+    mockAuthState.publicKey = FREELANCER_WALLET;
+  });
+
+  it('shows submissions left and refunds the client only after confirming', async () => {
+    mockTaskState.tasks = [v2Task()];
+    liveById['t-v2'] = loadedLive(
+      'Submitted',
+      { role: 'freelancer', canSubmitWork: true, canRefundByFreelancer: true, canRaiseDispute: true, remainingDisputes: 1 },
+      { revisionCount: 2 }
+    );
+    renderFreelancer();
+    expect(screen.getByTestId('v2-revisions-note')).toHaveTextContent(
+      "Submission 2 of 5 sent. You can send 3 more if the client asks for changes; each one restarts their 72-hour review."
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refund the client…' }));
+    expect(mockTaskState.refundV2ByFreelancer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, refund the client' }));
+    await waitFor(() => expect(mockTaskState.refundV2ByFreelancer).toHaveBeenCalledWith('t-v2'));
+  });
+
+  it('opens the same Pause & Dispute confirmation for the freelancer', async () => {
+    mockTaskState.tasks = [v2Task()];
+    liveById['t-v2'] = loadedLive('Submitted', { canRaiseDispute: true, remainingDisputes: 1 }, { revisionCount: 1 });
+    renderFreelancer();
+    fireEvent.click(screen.getByRole('button', { name: /Pause & Dispute/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Pause & Dispute' });
+    expect(dialog).toHaveTextContent('You have 1 left, so 0 after this one.');
+    expect(dialog).toHaveTextContent(/Waiting on the client\?/);
+    fireEvent.change(screen.getByLabelText(/Reason for pausing/), { target: { value: 'Client asked for work outside the brief' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Pause escrow on Stellar' }));
+    await waitFor(() =>
+      expect(mockTaskState.raiseDispute).toHaveBeenCalledWith('t-v2', 'Client asked for work outside the brief')
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Pause & Dispute' })).toBeNull());
+  });
+
+  it('shows the paused panel with refund and no proof form while disputed', () => {
+    mockTaskState.tasks = [v2Task({ status: 'Disputed', dispute_reason: 'Scope' })];
+    liveById['t-v2'] = loadedLive('Disputed', { canRefundByFreelancer: true, canProposeSettlement: true }, { disputedBy: CLIENT_WALLET });
+    renderFreelancer();
+    expect(screen.getByTestId('v2-dispute-panel')).toHaveTextContent('The client paused this escrow.');
+    expect(screen.getByText('New submissions are blocked while the escrow is paused on Stellar.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refund the client…' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resume escrow/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Proof of Work/ })).toBeNull();
   });
 });

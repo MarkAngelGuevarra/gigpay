@@ -35,6 +35,13 @@ import { getDisputeMetadata } from '../lib/disputeMetadata';
 import { findRecentDuplicateLock, duplicateKey } from '../lib/duplicateLock';
 import TaskProgress from '../components/TaskProgress';
 import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task } from '../components/EscrowLiveState';
+import {
+  PauseDisputeDialog,
+  V2DisputePanel,
+  revisionsCopy,
+  liveProposal,
+  pausedByViewer,
+} from '../components/V2DisputeControls';
 import QrScannerModal from '../components/QrScannerModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { recordStudentToGoogleSheet, isGoogleSheetsSyncEnabled } from '../lib/sheetsSync';
@@ -76,6 +83,8 @@ const ClientDashboard = () => {
     cancelV2Task,
     claimV2DeliveryTimeout,
     claimV2Payout,
+    proposeV2Settlement,
+    acceptV2Settlement,
   } = useTasks();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const { addToast } = useToast();
@@ -173,8 +182,12 @@ const ClientDashboard = () => {
     'Deliverables require revision or do not match agreed specification.'
   );
 
+  // Set only while the Pause & Dispute dialog for an Escrow v2 task is open (the v1 modal leaves it null).
+  const [disputeV2, setDisputeV2] = useState(null);
+
   const closeDisputeModal = () => {
     setTaskToDispute(null);
+    setDisputeV2(null);
     setDisputeReason('Deliverables require revision or do not match agreed specification.');
   };
 
@@ -227,23 +240,37 @@ const ClientDashboard = () => {
     setConfirmText('');
   };
 
-  // Escrow v2 one-step actions (cancel, delivery-timeout refund, payout claim).
-  const runV2ClientAction = async (action, taskId) => {
-    if (typeof action !== 'function' || isTransacting || actionInFlightRef.current) return;
+  // Escrow v2 actions: action(taskId, ...args). Returns true when it went through, false when it was
+  // refused or failed (the error is shown here), so inline forms can stay open after a failure.
+  const runV2ClientAction = async (action, taskId, ...args) => {
+    if (typeof action !== 'function' || isTransacting || actionInFlightRef.current) return false;
     if (!ownTasks.some((t) => t.id === taskId)) {
       addToast('Only the client who funded this escrow can do this.', 'warning');
-      return;
+      return false;
     }
     actionInFlightRef.current = true;
     setIsTransacting(true);
     try {
-      await action(taskId);
+      await action(taskId, ...args);
+      return true;
     } catch (error) {
       addToast(error?.message || String(error), 'error');
+      return false;
     } finally {
       actionInFlightRef.current = false;
       setIsTransacting(false);
     }
+  };
+
+  // Opens the v2 Pause & Dispute confirmation. The reason starts empty: pausing is not a change request.
+  const openV2Dispute = (task, remainingDisputes) => {
+    setDisputeV2({
+      title: task.title,
+      remainingDisputes: Number.isFinite(remainingDisputes) ? remainingDisputes : null,
+      simulated: isSimulatedV2Task(task),
+    });
+    setDisputeReason('');
+    setTaskToDispute(task.id);
   };
 
   const handleDisputeSubmit = async () => {
@@ -651,12 +678,25 @@ const ClientDashboard = () => {
             const canV2 = (key, fallback = false) => v2ActionAllowed(live, task, key, fallback);
             // Database-status fallbacks are only ever used for simulated Testnet tasks (see v2ActionAllowed);
             // a real escrow follows the live read alone.
+            const simulatedV2 = isSimulatedV2Task(task);
             const v2Can = {
               approve: canV2('canApprove', task.status === 'In Progress' || task.status === 'Under Review'),
               cancel: canV2('canCancel', task.status === 'Available'),
               claimDeliveryTimeout: canV2('canClaimDeliveryTimeout'),
               claimPayout: canV2('canClaimPayout'),
+              dispute: canV2('canRaiseDispute', task.status === 'In Progress' || task.status === 'Under Review'),
+              resume: canV2('canResolveDispute', task.status === 'Disputed' && task.disputed_by === user?.id),
+              proposeSplit: canV2('canProposeSettlement'),
+              acceptSplit: canV2('canAcceptSettlement'),
             };
+            const clientRevisionsNote =
+              isV2 && live.onChainTask && live.actions?.role === 'client'
+                ? revisionsCopy({
+                    role: 'client',
+                    statusName: live.onChainTask.statusName,
+                    revisionCount: live.onChainTask.revisionCount,
+                  })
+                : null;
             const isDisputed = task.status === 'Disputed';
             const dispute = getDisputeMetadata(task, user?.id);
             const safeGithubUrl = safeHttpsUrl(task.github_pr_url);
@@ -723,6 +763,12 @@ const ClientDashboard = () => {
 
                 <V2LiveStatusRow live={live} task={task} />
 
+                {isMine && clientRevisionsNote && (
+                  <p data-testid="v2-revisions-note" className="m-0 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                    {clientRevisionsNote}
+                  </p>
+                )}
+
                 {/* Dispute notice: app-level on v1, on-chain on v2 */}
                 {isDisputed && (
                   <div className="rounded-xl border border-[var(--signal-danger-border)] bg-[var(--signal-danger-bg)] p-3.5 text-[13px]">
@@ -736,10 +782,32 @@ const ClientDashboard = () => {
                     <div data-testid="dispute-metadata" className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
                       <strong>Disputed:</strong> {dispute.raisedAt || 'time not recorded'} by {dispute.raisedBy}
                     </div>
-                    <p className="mt-1.5 mb-0 text-[12.5px] text-[var(--text-muted)]">
-                      Release stays paused until the client who raised the dispute resolves it.
-                    </p>
+                    {!isV2 && (
+                      <p className="mt-1.5 mb-0 text-[12.5px] text-[var(--text-muted)]">
+                        Release stays paused until the client who raised the dispute resolves it.
+                      </p>
+                    )}
                   </div>
+                )}
+
+                {isV2 && isMine && isDisputed && (
+                  <V2DisputePanel
+                    amount={task.amount}
+                    otherParty="freelancer"
+                    pausedByMe={pausedByViewer({
+                      onChainTask: live.onChainTask,
+                      viewerWallet: publicKey,
+                      task,
+                      userId: user?.id,
+                      simulated: simulatedV2,
+                    })}
+                    can={{ resume: v2Can.resume, propose: v2Can.proposeSplit, accept: v2Can.acceptSplit, refund: false }}
+                    proposal={liveProposal(live.onChainTask, publicKey)}
+                    busy={isTransacting}
+                    onResume={() => runV2ClientAction(resolveDispute, task.id)}
+                    onProposeSplit={(split) => runV2ClientAction(proposeV2Settlement, task.id, split)}
+                    onAcceptSplit={() => runV2ClientAction(acceptV2Settlement, task.id, live.onChainTask)}
+                  />
                 )}
 
                 {!isDisputed && dispute.resolvedAt && (
@@ -850,7 +918,7 @@ const ClientDashboard = () => {
 
                 {/* Escrow v2 actions: each button follows the live on-chain state, not the database row. */}
                 {isV2 && isMine && (
-                  v2Can.approve || v2Can.cancel || v2Can.claimDeliveryTimeout || v2Can.claimPayout
+                  v2Can.approve || v2Can.cancel || v2Can.claimDeliveryTimeout || v2Can.claimPayout || v2Can.dispute
                 ) && (
                   <div data-testid="v2-client-actions" className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3.5">
                     {v2Can.cancel && (
@@ -886,6 +954,18 @@ const ClientDashboard = () => {
                       >
                         <CheckCircle size={14} />
                         Claim Payout
+                      </button>
+                    )}
+                    {v2Can.dispute && (
+                      <button
+                        type="button"
+                        className="gp-btn gp-btn-danger"
+                        disabled={isTransacting}
+                        onClick={() => openV2Dispute(task, live.actions?.remainingDisputes)}
+                        title="Freezes the escrow on Stellar. You'll see exactly what that means before you sign."
+                      >
+                        <AlertTriangle size={14} />
+                        Pause &amp; Dispute
                       </button>
                     )}
                     {v2Can.approve && (
@@ -1060,8 +1140,22 @@ const ClientDashboard = () => {
         onConfirm={handleQrConfirmed}
       />
 
-      {/* Raise Escrow Dispute Sheet */}
-      {taskToDispute && typeof document !== 'undefined' && createPortal(
+      {/* Escrow v2: Pause & Dispute confirmation (raise_dispute) */}
+      <PauseDisputeDialog
+        open={Boolean(taskToDispute && disputeV2)}
+        role="client"
+        taskTitle={disputeV2?.title}
+        remainingDisputes={disputeV2?.remainingDisputes ?? null}
+        reason={disputeReason}
+        onReasonChange={setDisputeReason}
+        onConfirm={handleDisputeSubmit}
+        onCancel={closeDisputeModal}
+        busy={isTransacting}
+        simulated={Boolean(disputeV2?.simulated)}
+      />
+
+      {/* Raise Escrow Dispute Sheet (v1, app-level) */}
+      {taskToDispute && !disputeV2 && typeof document !== 'undefined' && createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -1096,7 +1190,7 @@ const ClientDashboard = () => {
 
             <div className="gp-field">
               <label htmlFor="client-dispute-reason" className="gp-label">
-                Dispute Reason / Required Revisions
+                Dispute reason
               </label>
               <textarea
                 id="client-dispute-reason"
