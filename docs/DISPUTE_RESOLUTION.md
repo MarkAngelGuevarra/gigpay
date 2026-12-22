@@ -72,3 +72,17 @@ There is no administrator screen. The database trigger does not restrict writes 
 - **No arbitration.** GigPay has no third-party arbitration.
 - **Local-only tasks.** A task that has no database row (offline demo only) is frozen only in that browser.
 - **Testnet only.** All amounts are Stellar Testnet practice money.
+
+## Escrow v2: on-chain freeze without an arbitrator (added December 22, 2026)
+
+Everything above describes v1. Escrow v2 (`CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`, Stellar Testnet, `contracts/gigpay_escrow_v2/`) moves the freeze on-chain. The live gigpay.tech app still uses v1 until the v2 UI cutover.
+
+On v2, **either** the client or the freelancer can raise a dispute (`raise_dispute`) while a task is Accepted or Submitted and its current deadline has not passed. Each side can do this at most 3 times per escrow. While the dispute is open the contract refuses `approve_task`, `claim_delivery_timeout`, `claim_review_timeout` and new `submit_work` calls (`TaskDisputed`, error #20).
+
+The Testnet pilot runs in non-custodial two-party mode: escrows have no arbitrator (`docs/CONTRACT_V2_SPEC.md`, "Non-custodial two-party mode"). GigPay will not offer a freelancer an escrow that names an arbitrator, and the database rejects new tasks with `arbitrator_wallet` set (`supabase/migrations/20261222000000_escrow_v2_security_hardening.sql`). Without an arbitrator, an open dispute ends only one of three ways:
+
+1. **The party who raised it resolves it** (`resolve_dispute`). The task goes back to Accepted or Submitted, with at least 72 hours on the paused deadline.
+2. **The freelancer refunds the client in full** (`refund_by_freelancer`). The client then claims the refund with `claim_payout`.
+3. **Both sides agree on a split.** One side calls `propose_settlement` and the other calls `accept_settlement` with the same nonce and amounts. Each side then claims its share with `claim_payout`.
+
+**There is no timeout on a dispute.** If neither side takes one of these steps, the Testnet XLM stays locked in the contract indefinitely, and no one, including GigPay, can move it. This means one side can hold the other's funds to push for a better split. For example, a freelancer who accepted but never delivered can raise a dispute before the delivery deadline, which blocks the client's delivery-timeout refund. This is a known trade-off of the two-party design, not a bug. A dispute expiry or an opt-in arbitrator would change it; both need a contract change and are left for the Mainnet design and external audit.

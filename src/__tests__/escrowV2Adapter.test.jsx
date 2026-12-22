@@ -194,7 +194,7 @@ describe('Sprint 2 D3.1 — Escrow v2 pure-ESM adapter and dual-contract foundat
 
     await submitV2ApproveTask(
       { clientAddress: CLIENT, taskId: 8, expectedProofHash: HASH_A },
-      { execute: mockExecute }
+      { execute: mockExecute, readTask: async () => ({ statusName: 'Submitted', proofHashHex: HASH_A }) }
     );
     expect(captured[0].operation.body().invokeHostFunctionOp().hostFunction().invokeContract().functionName().toString())
       .toBe('approve_task');

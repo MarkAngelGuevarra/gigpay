@@ -53,6 +53,10 @@ DECLARE
   w_free   CONSTANT text := 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
   t_id uuid;
   t_null_client uuid;
+  t_v2 uuid;
+  t_v2_cancel uuid;
+  v2_contract CONSTANT text := 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
+  w_arb    CONSTANT text := 'GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
   row_cnt int;
   cur_status text;
   blocked boolean;
@@ -361,6 +365,118 @@ BEGIN
     blocked := true;
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'Completed proof overwrite on client_id IS NULL row must fail'; END IF;
+
+  -- 6. Sprint 2 D3.3 Escrow v2 security hardening (20261222000000_escrow_v2_security_hardening.sql)
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
+
+  -- Unsupported contract_id is rejected by tasks_contract_id_supported
+  blocked := false;
+  BEGIN
+    INSERT INTO public.tasks (title, amount, status, client_id, contract_id)
+    VALUES ('Fake Contract', 5, 'Available', c1, 'CA3KPJIZIW5NOU52NX46WBG4EXGKISB3U4YXQSV37M65HZAY27U35DDM');
+  EXCEPTION WHEN check_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'Unsupported contract_id insert should fail check constraint'; END IF;
+
+  -- No arbitrator on new tasks during the Testnet pilot
+  blocked := false;
+  BEGIN
+    INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, arbitrator_wallet)
+    VALUES ('Arbitrated', 5, 'Confirming', c1, v2_contract, w_client, w_free, w_arb);
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'arbitrator_wallet insert should be blocked during the pilot'; END IF;
+
+  -- v2 cancel: Available -> Refunded needs a 64-hex refund_tx_hash
+  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash, on_chain_task_id)
+  VALUES ('V2 Cancel', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('c', 64), 990001)
+  RETURNING id INTO t_v2_cancel;
+  UPDATE public.tasks SET status = 'Available' WHERE id = t_v2_cancel;
+
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks SET status = 'Refunded' WHERE id = t_v2_cancel;
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'v2 Refunded without refund_tx_hash should be blocked'; END IF;
+
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks SET status = 'Refunded', refund_tx_hash = 'not-a-hash' WHERE id = t_v2_cancel;
+  EXCEPTION WHEN SQLSTATE '42501' OR check_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'v2 Refunded with malformed refund_tx_hash should be blocked'; END IF;
+
+  UPDATE public.tasks SET status = 'Refunded', refund_tx_hash = repeat('d', 64) WHERE id = t_v2_cancel;
+
+  -- v2 settlement: Settled needs settlement_tx_hash and an exact, non-negative split (5 XLM = 50000000 stroops)
+  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash, on_chain_task_id)
+  VALUES ('V2 Settle', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('e', 64), 990002)
+  RETURNING id INTO t_v2;
+  UPDATE public.tasks SET status = 'Available' WHERE id = t_v2;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', f1::text, 'role', 'authenticated')::text, true);
+  UPDATE public.tasks SET freelancer_id = f1, status = 'In Progress' WHERE id = t_v2;
+
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks SET status = 'Settled', client_payout_stroops = 50000000, freelancer_payout_stroops = 0 WHERE id = t_v2;
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled without settlement_tx_hash should be blocked'; END IF;
+
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks
+    SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = 0, freelancer_payout_stroops = 500000000
+    WHERE id = t_v2;
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled with inflated payout split should be blocked'; END IF;
+
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks
+    SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = 50000000, freelancer_payout_stroops = NULL
+    WHERE id = t_v2;
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled with a missing payout side should be blocked'; END IF;
+
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks
+    SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = -1, freelancer_payout_stroops = 50000001
+    WHERE id = t_v2;
+  EXCEPTION WHEN SQLSTATE '42501' OR check_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled with a negative payout should be blocked'; END IF;
+
+  -- Valid freelancer refund settlement (client gets everything)
+  UPDATE public.tasks
+  SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = 50000000, freelancer_payout_stroops = 0
+  WHERE id = t_v2;
+  SELECT status INTO cur_status FROM public.tasks WHERE id = t_v2;
+  IF cur_status <> 'Settled' THEN RAISE EXCEPTION 'Expected valid v2 settlement to be Settled, got %', cur_status; END IF;
+
+  -- After settlement the claimed side may be zeroed, never made negative
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
+  UPDATE public.tasks SET client_payout_stroops = 0 WHERE id = t_v2;
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks SET client_payout_stroops = -5 WHERE id = t_v2;
+  EXCEPTION WHEN SQLSTATE '42501' OR check_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'Settled payout must never go negative'; END IF;
 END $$;
 
 ROLLBACK;
@@ -379,4 +495,4 @@ if (!conn) {
 
 const out = runPsql(conn, GUARD_SQL);
 assert.ok(out.includes('ROLLBACK'), 'Transaction must cleanly roll back all temporary guard fixtures');
-console.log('  ✅ All profile, pool/anon RLS, check constraints, escrow insert/update, dispute, and Completed-immutability DB guards passed (rolled back cleanly).\n');
+console.log('  ✅ All profile, pool/anon RLS, check constraints, escrow insert/update, dispute, Completed-immutability, and Escrow v2 hardening DB guards passed (rolled back cleanly).\n');
