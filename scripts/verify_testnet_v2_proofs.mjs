@@ -57,6 +57,27 @@ const rpc = new StellarSdk.rpc.Server(RPC_URL, { allowHttp: /^http:\/\/(localhos
 const contract = new StellarSdk.Contract(CONTRACT_ID);
 
 const STATUS_NAMES = ['Funded', 'Accepted', 'Submitted', 'Disputed', 'Released', 'Refunded', 'Settled'];
+// Statuses whose full escrow amount is still held by the contract.
+const OPEN_STATUSES = new Set(['Funded', 'Accepted', 'Submitted', 'Disputed']);
+// Stroops a task still contributes to get_total_locked: the full amount while open,
+// the unclaimed pull payouts once Settled, and nothing once Released or Refunded.
+const lockedStroops = (status, amount, clientPayout, flPayout) => {
+  if (OPEN_STATUSES.has(status)) return amount;
+  if (status === 'Settled') return clientPayout + flPayout;
+  return 0n;
+};
+
+const NETWORK_TIMEOUT_MS = 15_000;
+const withTimeout = (promise, label) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      setTimeout(
+        () => reject(new Error(`${label} timed out after ${NETWORK_TIMEOUT_MS} ms`)),
+        NETWORK_TIMEOUT_MS
+      ).unref();
+    }),
+  ]);
 const normalizeStatus = (raw) => {
   if (typeof raw === 'string') return raw;
   if (Array.isArray(raw) && raw.length > 0) return String(raw[0]);
@@ -73,7 +94,7 @@ async function simulateCall(method, ...scArgs) {
     .addOperation(contract.call(method, ...scArgs))
     .setTimeout(30)
     .build();
-  const sim = await rpc.simulateTransaction(tx);
+  const sim = await withTimeout(rpc.simulateTransaction(tx), `RPC simulate ${method}`);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     throw new Error(`RPC simulate ${method} failed: ${sim.error}`);
   }
@@ -88,18 +109,22 @@ async function verifyHorizonTx(label, hash) {
     return { label, hash, ok: false, detail: 'invalid 64-hex hash' };
   }
   const url = `${HORIZON_URL}/transactions/${hash}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    return { label, hash, ok: false, detail: `Horizon HTTP ${res.status}` };
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+    if (!res.ok) {
+      return { label, hash, ok: false, detail: `Horizon HTTP ${res.status}` };
+    }
+    const body = await res.json();
+    const ok = body.successful === true;
+    return {
+      label,
+      hash,
+      ok,
+      detail: ok ? `ledger ${body.ledger} (${body.created_at})` : `successful=${body.successful}`,
+    };
+  } catch (err) {
+    return { label, hash, ok: false, detail: `Horizon request failed: ${err.message}` };
   }
-  const body = await res.json();
-  const ok = body.successful === true;
-  return {
-    label,
-    hash,
-    ok,
-    detail: ok ? `ledger ${body.ledger} (${body.created_at})` : `successful=${body.successful}`,
-  };
 }
 
 let failures = 0;
@@ -108,6 +133,17 @@ const record = (ok, line) => {
   console.log(`[${tag}] ${line}`);
   if (!ok) failures++;
 };
+
+// Runs one contract read; a network or simulation error becomes a FAIL line instead of
+// crashing the script before the summary prints.
+async function readContract(label, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    record(false, `${label}: ${err.message}`);
+    return undefined;
+  }
+}
 
 console.log(`\n=== GigPay Escrow v2 Proof Verification ===`);
 console.log(`Manifest : ${MANIFEST_REL}`);
@@ -138,25 +174,33 @@ for (const [label, hash] of txChecks) {
 
 // 2. Verify live contract config, counter, tasks, and TotalLocked
 console.log(`\n--- 2. Live Soroban RPC Contract State Checks ---`);
-const config = await simulateCall('get_config');
-record(Number(config.version) === 2, `get_config().version == ${config.version} (expected 2)`);
-const expectedAdmin = manifest.admin ?? null;
-const actualAdmin = config.admin ?? null;
-record(actualAdmin === expectedAdmin, `get_config().admin == ${actualAdmin} (expected ${expectedAdmin})`);
-record(
-  Array.isArray(config.allowed_tokens) && config.allowed_tokens.includes(XLM_SAC_ID),
-  `get_config().allowed_tokens includes XLM SAC ${XLM_SAC_ID.slice(0, 10)}...`
-);
+const config = await readContract('get_config()', () => simulateCall('get_config'));
+if (config) {
+  record(Number(config.version) === 2, `get_config().version == ${config.version} (expected 2)`);
+  const expectedAdmin = manifest.admin ?? null;
+  const actualAdmin = config.admin ?? null;
+  record(actualAdmin === expectedAdmin, `get_config().admin == ${actualAdmin} (expected ${expectedAdmin})`);
+  record(
+    Array.isArray(config.allowed_tokens) && config.allowed_tokens.includes(XLM_SAC_ID),
+    `get_config().allowed_tokens includes XLM SAC ${XLM_SAC_ID.slice(0, 10)}...`
+  );
+}
 
-const counter = Number(await simulateCall('get_task_counter'));
 const flowEntries = Object.entries(flows);
 const maxProofTaskId = Math.max(0, ...flowEntries.map(([, f]) => Number(f.taskId || 0)));
-record(counter >= maxProofTaskId, `get_task_counter() == ${counter} (expected >= ${maxProofTaskId})`);
+const counterRaw = await readContract('get_task_counter()', () => simulateCall('get_task_counter'));
+if (counterRaw !== undefined) {
+  const counter = Number(counterRaw);
+  record(counter >= maxProofTaskId, `get_task_counter() == ${counter} (expected >= ${maxProofTaskId})`);
+}
 
 let expectedOpenStroops = 0n;
 for (const [flowName, flow] of flowEntries) {
   const taskId = Number(flow.taskId);
-  const task = await simulateCall('get_task', StellarSdk.nativeToScVal(BigInt(taskId), { type: 'u64' }));
+  const task = await readContract(`Task #${taskId} (${flowName}) get_task`, () =>
+    simulateCall('get_task', StellarSdk.nativeToScVal(BigInt(taskId), { type: 'u64' }))
+  );
+  if (!task) continue;
   const liveStatus = normalizeStatus(task.status);
   const clientPayout = BigInt(task.client_payout ?? 0);
   const flPayout = BigInt(task.freelancer_payout ?? 0);
@@ -164,13 +208,19 @@ for (const [flowName, flow] of flowEntries) {
 
   const isPending = Boolean(flow.pendingMaturity);
   if (isPending) {
-    const expectedLive = flow.currentStatus || liveStatus;
-    const statusMatch = liveStatus === expectedLive;
-    expectedOpenStroops += amount;
+    expectedOpenStroops += lockedStroops(liveStatus, amount, clientPayout, flPayout);
+    if (!flow.currentStatus) {
+      record(
+        false,
+        `Task #${taskId} (${flowName}): pendingMaturity flow has no currentStatus in the manifest`
+      );
+      continue;
+    }
+    const statusMatch = liveStatus === flow.currentStatus;
     if (ALLOW_PENDING) {
       record(
         statusMatch,
-        `Task #${taskId} (${flowName}): live=${liveStatus} [PENDING MATURITY; expected final=${flow.finalStatus}]`
+        `Task #${taskId} (${flowName}): live=${liveStatus} (expected ${flow.currentStatus}) [PENDING MATURITY; expected final=${flow.finalStatus}]`
       );
     } else {
       record(
@@ -189,20 +239,23 @@ for (const [flowName, flow] of flowEntries) {
   );
 }
 
-const totalLocked = BigInt(
-  await simulateCall('get_total_locked', StellarSdk.nativeToScVal(XLM_SAC_ID, { type: 'address' }))
+const totalLockedRaw = await readContract('get_total_locked(XLM_SAC)', () =>
+  simulateCall('get_total_locked', StellarSdk.nativeToScVal(XLM_SAC_ID, { type: 'address' }))
 );
 
-if (ALLOW_OPEN_D3) {
-  record(
-    totalLocked >= expectedOpenStroops,
-    `get_total_locked(XLM_SAC) == ${totalLocked} stroops (>= ${expectedOpenStroops} expected from proof tasks; --allow-open-d3-tasks)`
-  );
-} else {
-  record(
-    totalLocked === expectedOpenStroops,
-    `get_total_locked(XLM_SAC) == ${totalLocked} stroops (expected ${expectedOpenStroops})`
-  );
+if (totalLockedRaw !== undefined) {
+  const totalLocked = BigInt(totalLockedRaw);
+  if (ALLOW_OPEN_D3) {
+    record(
+      totalLocked >= expectedOpenStroops,
+      `get_total_locked(XLM_SAC) == ${totalLocked} stroops (>= ${expectedOpenStroops} expected from proof tasks; --allow-open-d3-tasks)`
+    );
+  } else {
+    record(
+      totalLocked === expectedOpenStroops,
+      `get_total_locked(XLM_SAC) == ${totalLocked} stroops (expected ${expectedOpenStroops})`
+    );
+  }
 }
 
 console.log(`\n=== Summary: ${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`} ===\n`);
