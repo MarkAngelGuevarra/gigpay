@@ -134,6 +134,14 @@ describe('PauseDisputeDialog', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent(/Simulation: nothing is sent to Stellar/);
   });
 
+  it("tells a freelancer their own pause doesn't move the delivery deadline (resolve_dispute rule)", () => {
+    renderDialog({ role: 'freelancer' });
+    const terms = screen.getByTestId('pause-dispute-terms');
+    expect(terms).toHaveTextContent(/If you pause before submitting, your delivery deadline does not move/);
+    expect(terms).toHaveTextContent(/review stops while paused; on resume it gets the time it had left, and at least 72 hours/);
+    expect(terms).not.toHaveTextContent(/automatic timers stop/i);
+  });
+
   it('renders nothing while closed', () => {
     renderDialog({ open: false });
     expect(screen.queryByRole('dialog')).toBeNull();

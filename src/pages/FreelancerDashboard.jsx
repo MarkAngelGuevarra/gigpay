@@ -39,6 +39,7 @@ import {
 import PayQrModal from '../components/PayQrModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { getDisputeMetadata } from '../lib/disputeMetadata';
+import { V2RulesSummary } from '../components/V2RulesSummary';
 import { isPilotToolsEnabled } from '../lib/env';
 
 const isUuid = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
@@ -556,6 +557,8 @@ const FreelancerDashboard = () => {
                       This escrow names an arbitrator. The Testnet pilot is two-party only, so GigPay won&apos;t accept it.
                     </p>
                   )}
+                  {/* Escrow v2: the same rules the client saw on the Fund form, with this escrow's real deadlines. */}
+                  {live.isV2 && <V2RulesSummary role="freelancer" onChainTask={live.onChainTask} />}
                   <TaskProgress status={task.status} />
                 </article>
               );

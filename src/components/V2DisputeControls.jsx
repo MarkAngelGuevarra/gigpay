@@ -84,7 +84,8 @@ export const revisionsCopy = ({ role, statusName, revisionCount }) => {
 };
 
 /**
- * Confirmation shown before raise_dispute is signed. It states, in plain words, (a) timers stop,
+ * Confirmation shown before raise_dispute is signed. It states, in plain words, (a) which timers stop (a
+ * freelancer's pause before submitting doesn't move the delivery deadline, per resolve_dispute),
  * (b) new submissions are blocked until resume / agreed split / freelancer refund, (c) it uses 1 of 3
  * pauses, and (d) there is no automatic timeout and no arbitrator in the Testnet pilot.
  */
@@ -151,7 +152,15 @@ export const PauseDisputeDialog = ({
           Pausing freezes this escrow on Stellar. Before you sign, here is what that means:
         </p>
         <ul data-testid="pause-dispute-terms" className="m-0 mb-3 flex list-disc flex-col gap-1.5 pl-5 text-[13px] leading-relaxed text-[var(--text-primary)]">
-          <li>The automatic timers stop. The delivery deadline and the {REVIEW_HOURS}-hour review auto-release don&apos;t run while the escrow is paused.</li>
+          {role === 'freelancer' ? (
+            <li>
+              If your work is submitted, the client&apos;s {REVIEW_HOURS}-hour review stops while paused; on resume it gets the time it had left, and at least {RESUME_HOURS} hours. If you pause before submitting, your delivery deadline does not move: the paused time still counts against it.
+            </li>
+          ) : (
+            <li>
+              The automatic timers stop. The delivery deadline and the {REVIEW_HOURS}-hour review auto-release don&apos;t run while the escrow is paused; when you resume, whichever was running gets the time it had left, and at least {RESUME_HOURS} hours.
+            </li>
+          )}
           <li>New submissions are blocked until one of three things happens: whoever paused resumes the escrow, you both agree on a split, or the freelancer refunds the client.</li>
           <li>{pausesLine}</li>
           <li>There is no automatic timeout and no arbitrator in the Testnet pilot. If nobody acts, the funds stay locked in the escrow.</li>

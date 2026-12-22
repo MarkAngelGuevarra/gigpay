@@ -33,6 +33,8 @@ import { safeHttpsUrl } from '../lib/taskLifecycle';
 import { peekInvitePayload, clearInvitePayout, shortStellarAddress } from '../lib/invite';
 import { getDisputeMetadata } from '../lib/disputeMetadata';
 import { findRecentDuplicateLock, duplicateKey } from '../lib/duplicateLock';
+import { isV2ContractId } from '../lib/v2TaskRouting';
+import { V2RulesSummary } from '../components/V2RulesSummary';
 import TaskProgress from '../components/TaskProgress';
 import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task } from '../components/EscrowLiveState';
 import {
@@ -1120,6 +1122,9 @@ const ClientDashboard = () => {
                 </div>
               </div>
             )}
+
+            {/* Escrow v2: the rules both sides sign up to, shown before the client locks money (PR #15). */}
+            {isV2ContractId(GIGPAY_ESCROW_CONTRACT_ID) && <V2RulesSummary role="client" />}
 
             <button
               type="submit"

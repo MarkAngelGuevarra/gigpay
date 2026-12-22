@@ -43,6 +43,13 @@ export const V2_LIMITS = Object.freeze({
   CLOCK_SKEW_BUFFER_SECS: 300,
 });
 
+/** Windows GigPay asks for when it funds a v2 escrow (the rules summary on Fund and Accept quotes them). */
+export const V2_DEFAULT_WINDOWS = Object.freeze({
+  ACCEPT_SECS: 48 * 3600,
+  DELIVERY_SECS: 7 * 86400,
+  REVIEW_SECS: V2_LIMITS.MIN_REVIEW_WINDOW_SECS,
+});
+
 export const V2_TASK_STATUS = Object.freeze({
   Funded: 0,
   Accepted: 1,
@@ -532,9 +539,9 @@ export const findFundedV2EscrowId = async (
 
 /** Computes clock-skew-safe v2 deadline parameters from user preset windows. */
 export const buildV2Deadlines = ({
-  acceptWindowSecs = 48 * 3600,
-  deliveryWindowSecs = 7 * 86400,
-  reviewWindowSecs = V2_LIMITS.MIN_REVIEW_WINDOW_SECS,
+  acceptWindowSecs = V2_DEFAULT_WINDOWS.ACCEPT_SECS,
+  deliveryWindowSecs = V2_DEFAULT_WINDOWS.DELIVERY_SECS,
+  reviewWindowSecs = V2_DEFAULT_WINDOWS.REVIEW_SECS,
   nowSecs = Math.floor(Date.now() / 1000),
 } = {}) => {
   const buf = V2_LIMITS.CLOCK_SKEW_BUFFER_SECS;

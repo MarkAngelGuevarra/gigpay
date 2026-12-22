@@ -329,6 +329,21 @@ describe('Freelancer cards on Escrow v2', () => {
     expect(screen.getByText(/Testnet pilot is two-party only/i)).toBeInTheDocument();
   });
 
+  it('shows the v2 rules with the live review window before Accept, and none on a v1 card', () => {
+    mockTaskState.tasks = [
+      v2Task({ status: 'Available', freelancer_id: null, proof_attached: false, doc_url: null }),
+      v2Task({ id: 't-v1', title: 'v1 banner', status: 'Available', freelancer_id: null, contract_id: null, on_chain_task_id: null, proof_attached: false, doc_url: null }),
+    ];
+    liveById['t-v2'] = loadedLive('Funded', { canAccept: true, role: 'freelancer' }, { reviewWindowSecs: 259_200 });
+    renderFreelancer();
+    const rules = screen.getAllByTestId('v2-rules-summary');
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toHaveTextContent('Before you accept: how this escrow works');
+    expect(rules[0]).toHaveTextContent(/client has 72 hours to approve/);
+    expect(rules[0]).toHaveTextContent(/up to 5 submissions in total/);
+    expect(rules[0]).toHaveTextContent(/no arbitrator and no automatic timeout/);
+  });
+
   it('lets the freelancer claim after the review window ends and blocks new submissions', async () => {
     mockTaskState.tasks = [v2Task()];
     liveById['t-v2'] = loadedLive('Submitted', { canClaimReviewTimeout: true, canSubmitWork: false });
