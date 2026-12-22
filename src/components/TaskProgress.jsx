@@ -6,7 +6,7 @@ const STAGES = [
 ];
 
 const resolveStageIndex = (status) => {
-  if (status === 'Completed' || status === 'Paid') return 3;
+  if (status === 'Completed' || status === 'Paid' || status === 'Settled' || status === 'Refunded') return 3;
   if (status === 'Under Review') return 2;
   if (status === 'In Progress' || status === 'Disputed') return 1;
   if (status === 'Available') return 0;
@@ -17,6 +17,8 @@ const TaskProgress = ({ status }) => {
   const isDisputed = status === 'Disputed';
   const isFailed = status === 'Failed';
   const isConfirming = status === 'Confirming';
+  const isRefunded = status === 'Refunded';
+  const isSettled = status === 'Settled';
   const activeIndex = resolveStageIndex(status);
 
   return (
@@ -36,6 +38,12 @@ const TaskProgress = ({ status }) => {
           label = 'Disputed';
         } else if (isDisputed && index === 0) {
           modifier = 'gp-stepper-step--done';
+        } else if (isRefunded && index === 3) {
+          modifier = 'gp-stepper-step--warn';
+          label = 'Refunded';
+        } else if (isSettled && index === 3) {
+          modifier = 'gp-stepper-step--done';
+          label = 'Settled';
         } else if (!isDisputed && activeIndex >= 0) {
           if (index < activeIndex || (activeIndex === 3 && index === 3)) {
             modifier = 'gp-stepper-step--done';
