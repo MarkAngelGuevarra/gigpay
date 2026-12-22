@@ -1439,16 +1439,24 @@ export const TaskProvider = ({ children }) => {
     });
   };
 
+  // refund_by_freelancer settles the escrow (full amount to the client, nothing to the freelancer) through
+  // finalize_settlement, so the task becomes Settled and the client pulls the money with Claim Payout.
+  // It is not a direct transfer and never ends in Refunded (Flow 4 in DEPLOYED_CONTRACT.md).
   const refundV2ByFreelancer = async (id) => {
     const task = findV2Task(id);
+    const amountStroops = parseXlmToStroops(task.amount);
     return runV2Action(task, {
       role: 'freelancer',
-      movesMoney: true,
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2RefundByFreelancer({ freelancerAddress: signer, taskId, contractId, offlineDemo }),
-      dbFields: (res) => ({ status: 'Refunded', refund_tx_hash: confirmedHashOrNull(res) }),
-      successMessage: "You returned the full amount to the client on Stellar.",
-      dbWarning: "The refund went through on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      dbFields: (res) => ({
+        status: 'Settled',
+        settlement_tx_hash: confirmedHashOrNull(res),
+        client_payout_stroops: Number(amountStroops),
+        freelancer_payout_stroops: 0
+      }),
+      successMessage: "You gave up this payment on Stellar. The full amount is now waiting for the client to collect with Claim Payout.",
+      dbWarning: "The refund is recorded on Stellar and waiting for the client to claim, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 

@@ -200,6 +200,7 @@ describe('TaskContext routes each task to its own escrow contract', () => {
       submitV2ResolveDispute: ok(),
       submitV2CancelTask: ok(),
       submitV2ClaimReviewTimeout: ok(),
+      submitV2RefundByFreelancer: ok(),
       submitV2AcceptSettlement: ok(),
     };
     v1Mocks = {
@@ -352,6 +353,24 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     });
     expect(v2Mocks.submitV2CancelTask).toHaveBeenCalledWith(expect.objectContaining({ clientAddress: CLIENT_WALLET, taskId: 7 }));
     expect(updates.at(-1)).toEqual({ status: 'Refunded', refund_tx_hash: TX });
+  });
+
+  it('records a freelancer refund as Settled with the full amount waiting for the client to claim', async () => {
+    const task = v2Task({ status: 'Under Review' });
+    rows = [task];
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await act(async () => {
+      await ref.current.refundV2ByFreelancer(task.id);
+    });
+    expect(v2Mocks.submitV2RefundByFreelancer).toHaveBeenCalledWith(expect.objectContaining({ freelancerAddress: FREELANCER_WALLET, taskId: 7 }));
+    expect(updates.at(-1)).toEqual({
+      status: 'Settled',
+      settlement_tx_hash: TX,
+      client_payout_stroops: 100_000_000,
+      freelancer_payout_stroops: 0,
+    });
+    expect(updates.at(-1).status).not.toBe('Refunded');
   });
 
   it('accepts a split only with the live offer nonce and amounts', async () => {
