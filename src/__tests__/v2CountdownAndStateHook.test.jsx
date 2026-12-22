@@ -70,7 +70,14 @@ describe('Sprint 2 D3.2 — useEscrowV2State hook, EscrowCountdown, and TaskProg
 
     render(
       <HookHarness
-        task={{ id: 't-v2', contract_id: V2_ESCROW_CONTRACT_ID, on_chain_task_id: 5 }}
+        task={{
+          id: 't-v2',
+          contract_id: V2_ESCROW_CONTRACT_ID,
+          on_chain_task_id: 5,
+          amount: '0.1',
+          client_wallet: CLIENT,
+          freelancer_wallet: FREELANCER,
+        }}
         viewerWallet={CLIENT}
         readTask={readTask}
         nowSecs={1500}
