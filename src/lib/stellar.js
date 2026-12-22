@@ -346,8 +346,21 @@ const DEFAULT_EXPLORER_BASE_URL = IS_LOCAL_NETWORK ? '' : 'https://stellar.exper
 
 export const HORIZON_URL = sanitizeStellarEndpoint(getEnvVar('VITE_HORIZON_URL', DEFAULT_HORIZON_URL), DEFAULT_HORIZON_URL);
 export const FRIENDBOT_URL = sanitizeStellarEndpoint(getEnvVar('VITE_FRIENDBOT_URL', DEFAULT_FRIENDBOT_URL), DEFAULT_FRIENDBOT_URL);
-export const DEFAULT_TESTNET_CONTRACT_ID = 'CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3';
+export const V1_ESCROW_CONTRACT_ID = 'CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3';
+export const V2_ESCROW_CONTRACT_ID = 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
+export const DEFAULT_TESTNET_CONTRACT_ID = V1_ESCROW_CONTRACT_ID;
 export const GIGPAY_ESCROW_CONTRACT_ID = String(getEnvVar('VITE_GIGPAY_ESCROW_CONTRACT_ID', DEFAULT_TESTNET_CONTRACT_ID)).trim() || DEFAULT_TESTNET_CONTRACT_ID;
+export const SUPPORTED_ESCROW_CONTRACT_IDS = new Set([
+  V1_ESCROW_CONTRACT_ID,
+  V2_ESCROW_CONTRACT_ID,
+  GIGPAY_ESCROW_CONTRACT_ID,
+]);
+export const resolveTaskContractId = (task) =>
+  (task && typeof task === 'object' && typeof task.contract_id === 'string' && task.contract_id.trim())
+    ? task.contract_id.trim()
+    : V1_ESCROW_CONTRACT_ID;
+export const resolveTaskContractVersion = (task) =>
+  resolveTaskContractId(task) === V1_ESCROW_CONTRACT_ID ? 'v1' : 'v2';
 export const SOROBAN_RPC_URL = sanitizeStellarEndpoint(getEnvVar('VITE_SOROBAN_RPC_URL', DEFAULT_SOROBAN_RPC_URL), DEFAULT_SOROBAN_RPC_URL);
 
 const rawPassphrase = getEnvVar('VITE_STELLAR_NETWORK_PASSPHRASE', '').trim();
@@ -373,7 +386,9 @@ export const buildExplorerAccountUrl = (address) => {
   return EXPLORER_BASE_URL && StellarSdk.StrKey.isValidEd25519PublicKey(clean) ? `${EXPLORER_BASE_URL}/account/${clean}` : null;
 };
 export const isStaticTestnetSnapshotEnabled = () =>
-  NETWORK === 'TESTNET' && GIGPAY_ESCROW_CONTRACT_ID === DEFAULT_TESTNET_CONTRACT_ID && !isOfflineDemoEnabled();
+  NETWORK === 'TESTNET' &&
+  (GIGPAY_ESCROW_CONTRACT_ID === V1_ESCROW_CONTRACT_ID || GIGPAY_ESCROW_CONTRACT_ID === V2_ESCROW_CONTRACT_ID) &&
+  !isOfflineDemoEnabled();
 
 export const NATIVE_SAC_CONTRACT_ID = StellarSdk.Asset.native().contractId(PASSPHRASE);
 export const DEFAULT_FREELANCER_TESTNET_ADDRESS = 'GAATY4U2IOYKFY2IAZ3W5VRZQME4UD2Z3TAVLOE5ONEICGXZX7HRX7D3';
@@ -770,6 +785,35 @@ export const simulateFundTask = async ({
 export const TIMEOUT_MESSAGE =
   "Stellar took too long to answer, so nothing was sent and no money moved. Wait a few seconds and try again. (Using the Varial/Freighter extension? Unlock it first.)";
 
+const V2_CONTRACT_ERROR_MESSAGES = {
+  1: 'Your connected wallet is not authorized to perform this escrow action.',
+  2: 'New escrow funding is temporarily paused on this contract. Existing escrows remain active.',
+  3: 'Escrow amount must be a valid positive number.',
+  4: 'Escrow amount is below the contract minimum (0.1 XLM on Testnet).',
+  5: 'Client and freelancer wallet addresses must be different.',
+  6: 'Client or freelancer address cannot be the escrow contract address.',
+  7: 'This token is not allowlisted on the escrow contract.',
+  13: 'Arbitrator address must be distinct from the client, freelancer, and contract.',
+  14: 'Escrow acceptance or delivery deadline is outside the allowed contract window.',
+  15: 'Review window must be between 72 hours and 30 days.',
+  17: 'This token did not transfer the exact escrow amount and is unsupported.',
+  18: 'This escrow ID was not found on the v2 contract.',
+  19: 'This action is no longer valid for the escrow’s current on-chain status. Refresh to see the latest state.',
+  20: 'This escrow is frozen on-chain because a dispute is open. Resolve or settle the dispute before funds can move.',
+  21: 'The on-chain deadline for this step has already expired.',
+  22: 'The on-chain countdown has not expired yet. Wait until the timer reaches zero.',
+  23: 'Maximum deliverable revisions (5) reached for this escrow.',
+  24: 'Deliverables changed on-chain since you loaded this task. Refresh and review the latest submission before approving.',
+  25: 'You have reached the maximum number of disputes (3) allowed per party on this escrow.',
+  26: 'Split settlement amounts must be non-negative and add up to the exact escrow amount.',
+  27: 'There is no active split settlement proposal to accept.',
+  28: 'The split settlement proposal changed while you were reviewing it. Refresh to see the latest offer.',
+  29: 'This escrow was funded without an opt-in arbitrator.',
+  30: 'Arbitration cannot be invoked until 72 hours after the dispute was raised.',
+  31: 'There is no remaining payout left to claim for this wallet.',
+  32: 'Proof or dispute reason hash cannot be empty.',
+};
+
 export const formatStellarError = (error) => {
   if (!error) return "Unknown transaction error occurred.";
   const msg = typeof error === 'string' ? error : error.message || JSON.stringify(error);
@@ -782,6 +826,10 @@ export const formatStellarError = (error) => {
   }
   if (msg.includes("Self-dealing")) {
     return msg;
+  }
+  const v2Match = /Error\(Contract,\s*#(\d+)\)/i.exec(msg);
+  if (v2Match && V2_CONTRACT_ERROR_MESSAGES[Number(v2Match[1])]) {
+    return V2_CONTRACT_ERROR_MESSAGES[Number(v2Match[1])];
   }
   if (msg.includes("already approved")) {
     return "This payment was already released to the freelancer. No new payment was sent.";
@@ -1475,6 +1523,96 @@ export const submitApproveTask = async (
     }
     console.error("[submitApproveTask] Error:", error);
     throw new Error(formatStellarError(error));
+  }
+};
+
+/**
+ * Shared Soroban operation preparation, signing (Freighter/Varial or Testnet practice wallet),
+ * pre-send onSigned persistence hook, and confirmation polling used by Escrow v2 entrypoints.
+ */
+export const signAndSubmitSorobanOperation = async (
+  { signerAddress, operation, offlineDemo = false, onSigned = null },
+  { send = sendAndConfirm, freighterReady = isFreighterReady } = {}
+) => {
+  const simulationOnly = offlineDemo || isOfflineDemoEnabled();
+  const ephemeralSigner = simulationOnly ? null : await getOrProvisionEphemeralSigner(signerAddress);
+  const effectiveSigner = ephemeralSigner ? ephemeralSigner.publicKey : signerAddress;
+
+  if (simulationOnly || !effectiveSigner || isDemoWallet(effectiveSigner)) {
+    return {
+      success: true,
+      hash: DEMO_FUND_TX_HASH,
+      returnValue: null,
+      explorerUrl: null,
+      isDemo: true,
+    };
+  }
+
+  if (!ephemeralSigner && isEphemeralSignerAllowed() && !(await freighterReady())) {
+    throw new Error(wrongBrowserReleaseMessage(effectiveSigner));
+  }
+
+  if (ephemeralSigner && !(await ensureEphemeralAccountFunded(effectiveSigner))) {
+    throw new Error(formatStellarError({ name: 'NotFoundError', message: 'Not Found' }));
+  }
+
+  try {
+    const horizon = createHorizonServer();
+    const account = await withTimeout(horizon.loadAccount(effectiveSigner), NETWORK_LOAD_TIMEOUT_MS);
+    const tx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: PASSPHRASE,
+    })
+      .addOperation(operation)
+      .setTimeout(60)
+      .build();
+
+    const { preparedTx } = await simulateAndAssemble(tx);
+
+    let signedTx;
+    if (ephemeralSigner && ephemeralSigner.keypair) {
+      preparedTx.sign(ephemeralSigner.keypair);
+      signedTx = preparedTx;
+    } else {
+      signedTx = await signXdrWithFreighter(preparedTx.toXDR(), effectiveSigner, { returnEnvelope: true });
+    }
+
+    if (typeof onSigned === 'function') {
+      try {
+        await onSigned({ hash: signedTx.hash().toString('hex'), signerAddress: effectiveSigner });
+      } catch (saveErr) {
+        throw Object.assign(
+          new Error(saveErr?.message || "GigPay couldn't save this update, so nothing was sent and no money moved. Please try again."),
+          { notSent: true, passThrough: true }
+        );
+      }
+    }
+
+    const outcome = await send(signedTx);
+    if (outcome.status === 'PENDING') {
+      return {
+        success: false,
+        pending: true,
+        hash: outcome.hash,
+        returnValue: null,
+        explorerUrl: outcome.explorerUrl,
+        isDemo: false,
+      };
+    }
+
+    return {
+      success: true,
+      hash: outcome.hash,
+      returnValue: outcome.returnValue ?? null,
+      explorerUrl: outcome.explorerUrl,
+      isDemo: false,
+    };
+  } catch (error) {
+    if (error?.passThrough) throw error;
+    throw Object.assign(new Error(formatStellarError(error)), {
+      notSent: !!error?.notSent,
+      onChainFailed: !!error?.onChainFailed,
+    });
   }
 };
 
