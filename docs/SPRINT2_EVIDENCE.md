@@ -1,4 +1,60 @@
-# Pre-approval work map (draft D1–D4)
+# Sprint 2 evidence
+
+**Update, December 24, 2026:** the revised, technical-only Sprint 2 SOW was accepted on December 11, 2026, and the program cleared the work to start on December 16, 2026. The section below tracks that approved SOW. Everything after it, from "Pre-approval work map", is the earlier record of features built before approval. It is kept as written, it is not part of the approved SOW, and none of it is claimed as funded work.
+
+## Approved Sprint 2 SOW (D1–D4): status on December 24, 2026
+
+Statuses are GigPay's own reading, not a program sign-off. All work is on Stellar Testnet with practice XLM. All approved-SOW work is in pull requests dated December 17, 2026 or later, after the SOW's baseline commit `ca43b31` (November 19, 2026).
+
+### D1: Escrow v2 contract
+
+| Criterion | Status | Evidence |
+|:---|:---|:---|
+| (a) At least 30 automated checks, including wrong-person and wrong-timing cases | Done | 38 tests in `contracts/gigpay_escrow_v2/src/test.rs`, run by CI on every push |
+| (b) A release during a disagreement is blocked, in tests and on Testnet | Done | `approve_task` on a Disputed task is refused with `Error(Contract, #20) TaskDisputed` (flow 3, [`deployments/testnet-v2.json`](../deployments/testnet-v2.json)) |
+| (c) Every way a payment can end has a Testnet transaction | Partly | 7 of 9 proof flows are complete. Flows 1–4 are on `main`; flows 5, 7 and 8 are recorded in draft PR [#11](https://github.com/MarkAngelGuevarra/gigpay/pull/11). Flow 6 (review timeout) and flow 9 (opt-in arbitration ruling) can be claimed from December 24, 2026, 03:12 and 03:16 UTC |
+| (d) Contract address and source version published | Done | [`DEPLOYED_CONTRACT.md`](../DEPLOYED_CONTRACT.md), tag `contract-v2`: `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB` |
+| (e) A test with 300 payments passes | Done | `test_scale_300_persistent_escrows` |
+
+Pull requests: [#7](https://github.com/MarkAngelGuevarra/gigpay/pull/7), [#8](https://github.com/MarkAngelGuevarra/gigpay/pull/8), [#9](https://github.com/MarkAngelGuevarra/gigpay/pull/9), [#10](https://github.com/MarkAngelGuevarra/gigpay/pull/10); #11 is an open draft.
+
+### D2: safer wallet signing and more wallet choices
+
+**Not yet.** No xBull or Albedo support, signing confirmation screen, or practice-wallet restore is in `main`. The server-held Testnet funding key and `supabase/functions/fund-practice-wallet` are still in use.
+
+### D3: the blockchain as the source of truth
+
+| Criterion | Status | Evidence |
+|:---|:---|:---|
+| (a) New payments use v2, with a button for each way a payment can end and deadline countdowns | Done in code | PR [#15](https://github.com/MarkAngelGuevarra/gigpay/pull/15), merged December 23, 2026. Only fund, accept, submit and approve have been run through the app on Testnet (see below); the other buttons are covered by unit tests |
+| (b) The app checks the contract's status before showing each v2 button | Done | `src/hooks/useEscrowV2State.js`, `src/components/EscrowLiveState.jsx`; buttons stay locked if the check fails |
+| (c) Only an automatic copy of the chain can change a payment's status in the database | Not yet | The app still writes status to the database. Database guards limit which changes are allowed (PRs [#12](https://github.com/MarkAngelGuevarra/gigpay/pull/12), [#14](https://github.com/MarkAngelGuevarra/gigpay/pull/14)) |
+| (d) A disagreement raised outside the app shows up in the app | Partly | v2 cards read the live status from Stellar; the recording that shows this has not been made |
+| (e) The public payment list reads v2 status live, with an automatic match check | Not yet | The list still uses a generated snapshot of v1 escrows |
+
+**App test on Testnet, December 23, 2026:** v2 task #10, 1 XLM, was funded, accepted, submitted and released between two team wallets. It ran on the PR #15 preview build, about 30 minutes before the change was merged and deployed to gigpay.tech. Both wallets are excluded from user counts.
+
+| Step | Transaction |
+|:---|:---|
+| `fund_task` | [`58c51cae…c008`](https://stellar.expert/explorer/testnet/tx/58c51caecc23b1a922e3a274e6ed47239c96133b80336f79ab150bd8424dc008) |
+| `accept_task` | [`aa588d33…825e`](https://stellar.expert/explorer/testnet/tx/aa588d333dcb3cd976d6ee4ef58656b0f8e2bdb789981d7c6aebd7af0b43825e) |
+| `submit_work` | [`f3a154ce…0ab1`](https://stellar.expert/explorer/testnet/tx/f3a154cedacbcc113565a3d06337d39e0bd3d45e81c5ced5ed85964d932d0ab1) |
+| `approve_task` | [`fe2c9e88…ef25`](https://stellar.expert/explorer/testnet/tx/fe2c9e88b1543dd4264623d45cef01ada71131d7896731bf28b686721fd1ef25) |
+
+### D4: v2 security checks, documentation and video
+
+| Criterion | Status | Evidence |
+|:---|:---|:---|
+| (a) v2 contract checks, `cargo clippy` and `cargo audit` pass on every code update | Partly | Tests, `cargo fmt` and `cargo clippy` run in [`ci.yml`](../.github/workflows/ci.yml); `cargo audit` is not added yet |
+| (b) v2 security write-up | Not yet | `SECURITY_AUDIT.md` is a self-review that mainly covers v1 |
+| (c) v2 disagreement guide | Partly | [DISPUTE_RESOLUTION.md](DISPUTE_RESOLUTION.md) has an Escrow v2 section; the rest of the page describes v1 |
+| (d) v2 walkthrough video | Not yet | None |
+
+**Known limit:** the app allows no arbitrator, so an open v2 dispute with no agreement and no refund stays locked, with no automatic timeout.
+
+---
+
+## Pre-approval work map (draft D1–D4)
 
 **Status (November 18, 2026):** Sprint 2 features were built after Sprint 1, before program approval. The Sprint 2 proposal was not approved (Nov 18, 2026); a revised, technical-only SOW is pending. This page maps what exists for each item of the draft Sprint 2 proposal. None of it is claimed as funded or approved work.
 
@@ -54,7 +110,7 @@ Notes:
 
 Notes:
 
-- (b) The deployed contract has no dispute, refund or cancel state, so the freeze is enforced by the app and the database only. The draft SOW's metric "Active contract freeze state" is not met as written. An on-chain dispute and refund state (contract v2) is proposed in the revised SOW, pending approval; it is not built. The workflow and its limits are in [DISPUTE_RESOLUTION.md](DISPUTE_RESOLUTION.md).
+- (b) The deployed contract has no dispute, refund or cancel state, so the freeze is enforced by the app and the database only. The draft SOW's metric "Active contract freeze state" is not met as written. An on-chain dispute and refund state (contract v2) is proposed in the revised SOW, pending approval; it is not built. (Update, December 24, 2026: approved, built and deployed as Escrow v2; see D1 above.) The workflow and its limits are in [DISPUTE_RESOLUTION.md](DISPUTE_RESOLUTION.md).
 - (c) No task in the production database had a recorded dispute when checked on Nov 6, 2026, so there is no live example yet.
 - Regression tests 16–17 in `test/gigpay_regression.test.js` compare two string values defined in the test file; they do not exercise the modal.
 
@@ -92,7 +148,7 @@ Reported as history, not as a target. As of 2026-11-17 the contract has 75 escro
 
 ## Known gaps
 
-No new work is planned on these until a revised SOW is approved.
+No new work is planned on these until a revised SOW is approved. (Update, December 24, 2026: the revised SOW is approved. These items are not part of it; its open items are at the top of this page.)
 
 1. Optional: a clean install on a second personal computer, since two of the three D4b runs are virtual machines.
 2. A measurement of a funded task reaching the freelancer feed and of sync between devices (D1a, D1c).
