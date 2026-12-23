@@ -36,7 +36,7 @@ import { findRecentDuplicateLock, duplicateKey } from '../lib/duplicateLock';
 import { isV2ContractId } from '../lib/v2TaskRouting';
 import { V2RulesSummary } from '../components/V2RulesSummary';
 import TaskProgress from '../components/TaskProgress';
-import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task } from '../components/EscrowLiveState';
+import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task, isV2StatusNow } from '../components/EscrowLiveState';
 import {
   PauseDisputeDialog,
   V2DisputePanel,
@@ -699,7 +699,9 @@ const ClientDashboard = () => {
                     revisionCount: live.onChainTask.revisionCount,
                   })
                 : null;
-            const isDisputed = task.status === 'Disputed';
+            // Escrow v2: Stellar decides whether the escrow is paused, so a failed database write can't hide
+            // the dispute controls.
+            const isDisputed = isV2StatusNow(live, task, 'Disputed');
             const dispute = getDisputeMetadata(task, user?.id);
             const safeGithubUrl = safeHttpsUrl(task.github_pr_url);
             const safeDocUrl = safeHttpsUrl(task.doc_url);

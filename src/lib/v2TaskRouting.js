@@ -13,6 +13,7 @@ import {
   isValidStellarAddress,
 } from './stellar.js';
 import { parseV2ContractError } from './escrowV2.js';
+import { isNonEvidenceHash } from './ledgerIntegrity.js';
 
 /**
  * Whether a task belongs in this app's task list. Tasks on any supported escrow contract (v1 or v2) stay
@@ -103,6 +104,20 @@ export const requireV2PartyWallet = (task, viewerWallet, role, { offlineDemo = f
     throw new Error(`Connect the ${role} wallet for this task (${shortAddress(expected)}) to continue. Nothing was sent.`);
   }
   return expected;
+};
+
+export const SIMULATION_ON_REAL_ESCROW_MESSAGE =
+  'This escrow is real on Stellar, but this is a simulation session, so nothing was sent. Sign in with your own account and wallet to act on it.';
+
+/**
+ * Whether a v2 action on this task runs in simulation. A simulation session (offline demo, Dual-Role
+ * Sandbox) never reaches Stellar, so it may only act on tasks that were never funded for real: on a real
+ * escrow it could only report a result that didn't happen. Fails closed for a task with a real funding hash.
+ */
+export const v2SimulationModeFor = (task, simulationSession) => {
+  if (!simulationSession) return false;
+  if (!isNonEvidenceHash(task?.tx_hash)) throw new Error(SIMULATION_ON_REAL_ESCROW_MESSAGE);
+  return true;
 };
 
 /** Which side of the escrow the connected wallet is on, or null. */

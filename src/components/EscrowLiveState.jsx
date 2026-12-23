@@ -22,6 +22,19 @@ export const isSimulatedV2Task = (task, network = STELLAR_NETWORK_NAME) =>
   );
 
 /**
+ * Whether a task is in statusName ('Disputed' or 'Settled', the two names Stellar and the database share).
+ * A real v2 escrow with a live read follows Stellar: if a database write failed after a confirmed pause,
+ * resume or settlement, the card still shows the controls the chain allows (Resume, split, refund) instead
+ * of hiding them behind a stale row. v1 tasks, simulated tasks and escrows not read yet use the row.
+ */
+export const isV2StatusNow = (live, task, statusName, network = STELLAR_NETWORK_NAME) => {
+  if (live?.isV2 && live.onChainTask && !isSimulatedV2Task(task, network)) {
+    return live.onChainTask.statusName === statusName;
+  }
+  return task?.status === statusName;
+};
+
+/**
  * Reads one task's live Escrow v2 state from Stellar and hands it to the card that renders it
  * (Sprint 2 D3.4). Dashboards render task cards inside a list, where a hook can't be called per card,
  * so each card is wrapped: <EscrowLiveState task={t} viewerWallet={w}>{(live) => <article/>}</EscrowLiveState>.

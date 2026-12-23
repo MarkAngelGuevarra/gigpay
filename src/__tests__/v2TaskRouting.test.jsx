@@ -75,6 +75,14 @@ describe('v2TaskRouting pure helpers', () => {
     const passthrough = new Error('Wallet rejected');
     expect(toFriendlyV2Error(passthrough)).toBe(passthrough);
   });
+
+  it('lets a simulation session act only on tasks that were never funded on Stellar', async () => {
+    const { v2SimulationModeFor, SIMULATION_ON_REAL_ESCROW_MESSAGE } = await import('../lib/v2TaskRouting.js');
+    expect(v2SimulationModeFor({ tx_hash: TX }, false)).toBe(false);
+    expect(v2SimulationModeFor({ tx_hash: 'demo-offline-fund' }, true)).toBe(true);
+    expect(v2SimulationModeFor({ tx_hash: null }, true)).toBe(true);
+    expect(() => v2SimulationModeFor({ tx_hash: TX }, true)).toThrow(SIMULATION_ON_REAL_ESCROW_MESSAGE);
+  });
 });
 
 describe('TaskContext routes each task to its own escrow contract', () => {
@@ -405,5 +413,31 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     const ref = await mountTasks([task]);
     await expect(ref.current.proposeV2Settlement(task.id, { clientAmount: '3', freelancerAmount: '3' }))
       .rejects.toThrow(/add up to exactly 10 XLM/);
+  });
+
+  it('never acts on a real v2 escrow from a simulation session, and still runs demo tasks there', async () => {
+    auth = { ...auth, user: { id: CLIENT_ID, email: 'c@gigpay.local', is_simulation_mode: true }, publicKey: CLIENT_WALLET };
+    const real = v2Task({ status: 'Available' });
+    const demo = v2Task({
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      status: 'Available',
+      on_chain_task_id: null,
+      tx_hash: 'demo-offline-fund',
+      is_simulated: true,
+    });
+    rows = [real, demo];
+    await setupMocks();
+    const ref = await mountTasks([real, demo]);
+    await waitFor(() => expect(ref.current.tasks.map((t) => t.id)).toContain(real.id));
+
+    await expect(ref.current.cancelV2Task(real.id)).rejects.toThrow(/real on Stellar, but this is a simulation session/);
+    expect(v2Mocks.submitV2CancelTask).not.toHaveBeenCalled();
+    expect(updates).toHaveLength(0);
+
+    await act(async () => {
+      await ref.current.cancelV2Task(demo.id);
+    });
+    expect(v2Mocks.submitV2CancelTask).toHaveBeenCalledTimes(1);
+    expect(v2Mocks.submitV2CancelTask.mock.calls[0][0]).toMatchObject({ offlineDemo: true });
   });
 });

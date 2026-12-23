@@ -485,6 +485,20 @@ describe('Escrow v2 disputes and revisions on the client card', () => {
     // The wallet refused, so the form and the typed amount are still there.
     await waitFor(() => expect(screen.getByLabelText(/Freelancer gets \(XLM\)/)).toHaveValue('2.5'));
   });
+
+  it('shows the dispute controls when Stellar says paused even if the database row is behind', async () => {
+    // The pause confirmed on Stellar but the database write failed, so the row still says Under Review.
+    mockTaskState.tasks = [v2Task({ status: 'Under Review' })];
+    liveById['t-v2'] = loadedLive(
+      'Disputed',
+      { role: 'client', canResolveDispute: true, canProposeSettlement: true },
+      { disputedBy: CLIENT_WALLET }
+    );
+    renderClient();
+    expect(screen.getByTestId('v2-dispute-panel')).toHaveTextContent('You paused this escrow.');
+    fireEvent.click(screen.getByRole('button', { name: /Resume escrow/ }));
+    await waitFor(() => expect(mockTaskState.resolveDispute).toHaveBeenCalledWith('t-v2'));
+  });
 });
 
 describe('Escrow v2 disputes, refunds and revisions on the freelancer card', () => {
@@ -541,5 +555,20 @@ describe('Escrow v2 disputes, refunds and revisions on the freelancer card', () 
     expect(screen.getByRole('button', { name: 'Refund the client…' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Resume escrow/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Proof of Work/ })).toBeNull();
+  });
+
+  it('follows Stellar, not a stale Disputed row, once the escrow is resumed on-chain', () => {
+    // The client resumed on Stellar but the database still says Disputed.
+    mockTaskState.tasks = [v2Task({ status: 'Disputed', dispute_reason: 'Scope' })];
+    liveById['t-v2'] = loadedLive(
+      'Submitted',
+      { role: 'freelancer', canSubmitWork: true, canRaiseDispute: true, remainingDisputes: 3 },
+      { revisionCount: 1 }
+    );
+    renderFreelancer();
+    expect(screen.queryByTestId('v2-dispute-panel')).toBeNull();
+    expect(screen.queryByText('New submissions are blocked while the escrow is paused on Stellar.')).toBeNull();
+    expect(screen.getByRole('button', { name: /Pause & Dispute/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Proof of Work/ })).toBeEnabled();
   });
 });

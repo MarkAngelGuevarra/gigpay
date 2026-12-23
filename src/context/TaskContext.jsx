@@ -32,6 +32,7 @@ import {
   v2DeadlineColumns,
   buildV2ProofPayload,
   requireV2PartyWallet,
+  v2SimulationModeFor,
   v2PartyRole,
   toFriendlyV2Error,
   isConfirmedTxHash,
@@ -946,7 +947,7 @@ export const TaskProvider = ({ children }) => {
     // Escrow v2: the deliverables' SHA-256 goes on-chain first (submit_work restarts the 72h review
     // window, up to 5 submissions in total). The database only records what Stellar confirmed.
     if (isV2Task(task) && !alreadyReleased) {
-      const offlineDemo = isOfflineOrSimulationSession(user);
+      const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
       const freelancerAddress = requireV2PartyWallet(task, publicKey, 'freelancer', { offlineDemo });
       const { hex: proofHashHex } = await hashPayloadToBytes32(buildV2ProofPayload({
         githubPrUrl: proofData.github_pr_url,
@@ -1000,7 +1001,7 @@ export const TaskProvider = ({ children }) => {
 
     // Escrow v2: either party can pause on-chain. The reason text stays off-chain; only its hash is sent.
     if (isV2Task(task)) {
-      const offlineDemo = isOfflineOrSimulationSession(user);
+      const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
       const callerAddress = requireV2PartyWallet(task, publicKey, 'party', { offlineDemo });
       const reasonText = typeof reason === 'string' ? reason.trim() : '';
       if (!reasonText) throw new Error("Write a short reason for the dispute first. Nothing was sent.");
@@ -1068,7 +1069,7 @@ export const TaskProvider = ({ children }) => {
 
     // Escrow v2: only the wallet that paused can resume it on-chain; timers restart with at least 72h.
     if (isV2Task(task)) {
-      const offlineDemo = isOfflineOrSimulationSession(user);
+      const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
       const disputerAddress = requireV2PartyWallet(task, publicKey, 'party', { offlineDemo });
       try {
         await submitV2ResolveDispute({
@@ -1238,7 +1239,7 @@ export const TaskProvider = ({ children }) => {
 
     try {
       if (newStatus === 'Completed' && taskIsV2) {
-        const offlineDemo = isOfflineOrSimulationSession(user);
+        const offlineDemo = v2SimulationModeFor(latestTask, isOfflineOrSimulationSession(user));
         const clientAddress = requireV2PartyWallet(latestTask, publicKey, 'client', { offlineDemo });
         try {
           releaseResult = await submitV2ApproveTask({
@@ -1291,7 +1292,7 @@ export const TaskProvider = ({ children }) => {
         }
       } else if (assignFreelancer && taskIsV2) {
         // Escrow v2: accepting is an on-chain step (accept_task) by the freelancer the escrow pays.
-        const offlineDemo = isOfflineOrSimulationSession(user);
+        const offlineDemo = v2SimulationModeFor(latestTask, isOfflineOrSimulationSession(user));
         const freelancerAddress = requireV2PartyWallet(latestTask, publicKey, 'freelancer', { offlineDemo });
         try {
           await submitV2AcceptTask({
@@ -1364,7 +1365,8 @@ export const TaskProvider = ({ children }) => {
   };
 
   const runV2Action = async (task, { role, send, dbFields, successMessage, dbWarning, movesMoney = false }) => {
-    const offlineDemo = isOfflineOrSimulationSession(user);
+    // A simulation session never acts on a real escrow (it would only fake the result).
+    const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
     const signer = requireV2PartyWallet(task, publicKey, role, { offlineDemo });
     let result;
     try {

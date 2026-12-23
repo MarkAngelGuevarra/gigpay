@@ -27,7 +27,7 @@ import { isNonEvidenceHash, describePayout, onChainEarnings } from '../lib/ledge
 import { safeHttpsUrl } from '../lib/taskLifecycle';
 import { buildInviteLink, shortStellarAddress } from '../lib/invite';
 import TaskProgress from '../components/TaskProgress';
-import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task } from '../components/EscrowLiveState';
+import { EscrowLiveState, V2LiveStatusRow, v2ActionAllowed, isSimulatedV2Task, isV2StatusNow } from '../components/EscrowLiveState';
 import {
   PauseDisputeDialog,
   V2DisputePanel,
@@ -580,14 +580,16 @@ const FreelancerDashboard = () => {
               <EscrowLiveState key={task.id} task={task} viewerWallet={publicKey}>
               {(live) => {
               const isV2 = live.isV2 || live.isUnsupportedContract;
-              const isSettled = task.status === 'Settled';
+              // Escrow v2: paused and settled follow Stellar, so a failed database write can't hide the
+              // controls the chain allows.
+              const isSettled = isV2StatusNow(live, task, 'Settled');
               // v1: proof can be (re)attached while In Progress or Under Review. v2: only while Stellar
               // accepts submit_work (before the deadline, under 5 submissions in total).
               const canSubmitProof = v2ActionAllowed(live, task, 'canSubmitWork', !isSettled);
               const canClaimReview = isV2 && v2ActionAllowed(live, task, 'canClaimReviewTimeout', false);
               const canClaimPayout = isV2 && v2ActionAllowed(live, task, 'canClaimPayout', false);
               const v2Busy = v2ActionTaskId === task.id;
-              const isDisputed = task.status === 'Disputed';
+              const isDisputed = isV2StatusNow(live, task, 'Disputed');
               const dispute = getDisputeMetadata(task);
               const safeGithubUrl = safeHttpsUrl(task.github_pr_url);
               const safeDocUrl = safeHttpsUrl(task.doc_url);
