@@ -135,7 +135,7 @@ export const V2LiveStatusRow = ({ live, task }) => {
 
   if (live.error && !live.onChainTask) {
     return (
-      <div role="status" data-testid="v2-live-status" className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--signal-warn-fg,#f59e0b)]">
+      <div role="status" data-testid="v2-live-status" className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--signal-warn)]">
         <span>GigPay couldn&apos;t read this escrow from Stellar, so actions are paused.</span>
         <button type="button" className="gp-btn gp-btn-ghost !min-h-[28px] !px-2 !text-[12px]" onClick={live.refresh}>
           <RefreshCw size={12} />
@@ -168,7 +168,7 @@ export const V2LiveStatusRow = ({ live, task }) => {
       {live.error && (
         // A refresh failed after an earlier good read. The hook keeps every action off until a read
         // succeeds again, so say why instead of leaving the buttons looking broken.
-        <div role="status" data-testid="v2-refresh-failed" className="flex flex-wrap items-center gap-2 text-[var(--signal-warn-fg,#f59e0b)]">
+        <div role="status" data-testid="v2-refresh-failed" className="flex flex-wrap items-center gap-2 text-[var(--signal-warn)]">
           <span>Couldn&apos;t refresh from Stellar, so actions are paused.</span>
           <button type="button" className="gp-btn gp-btn-ghost !min-h-[28px] !px-2 !text-[12px]" onClick={live.refresh}>
             <RefreshCw size={12} />

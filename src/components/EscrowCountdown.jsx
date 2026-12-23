@@ -52,9 +52,9 @@ const EscrowCountdown = ({ countdown, nowSecsOverride = null }) => {
           borderRadius: '999px',
           fontSize: '0.75rem',
           fontFamily: 'var(--font-mono, monospace)',
-          background: 'rgba(239, 68, 68, 0.14)',
-          border: '1px solid rgba(239, 68, 68, 0.4)',
-          color: '#fca5a5',
+          background: 'var(--signal-danger-bg)',
+          border: '1px solid var(--signal-danger-border)',
+          color: 'var(--signal-danger)',
         }}
       >
         {countdown.label || 'Paused on-chain (disputed)'}
@@ -69,14 +69,14 @@ const EscrowCountdown = ({ countdown, nowSecsOverride = null }) => {
 
   const tone = expired
     ? {
-        bg: 'rgba(245, 158, 11, 0.16)',
-        border: 'rgba(245, 158, 11, 0.45)',
-        color: '#fcd34d',
+        bg: 'var(--signal-warn-bg)',
+        border: 'var(--signal-warn-border)',
+        color: 'var(--signal-warn)',
       }
     : {
-        bg: 'rgba(0, 240, 255, 0.10)',
-        border: 'rgba(0, 240, 255, 0.35)',
-        color: '#67e8f9',
+        bg: 'var(--signal-money-bg)',
+        border: 'var(--signal-money-border)',
+        color: 'var(--signal-money-fg)',
       };
 
   return (
