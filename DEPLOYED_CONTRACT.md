@@ -4,7 +4,7 @@ Where the **GigPay Soroban escrow contracts** are deployed on Stellar Testnet (n
 
 ## 📍 Escrow v2 — Stellar Testnet Deployment (D1)
 - **Contract Address (ID):** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`
-- **Status:** deployed on Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim). Frontend wiring (`gigpay.tech`) is pending Sprint 2 D2/D3; live `gigpay.tech` still points to v1 below.
+- **Status:** deployed on Stellar Testnet (`soroban-sdk` 22, per-task persistent storage, on-chain dispute freeze, mutual split, pull-claim). The GigPay app (`gigpay.tech`) funds new escrows on this contract from PR #15 (Sprint 2 D3.4); escrows funded earlier stay on v1 below.
 - **Network:** Stellar Testnet (`Test SDF Network ; September 2015`)
 - **WASM Hash (SHA-256):** `1541df04298106f9866a261a7d5ced582eab1b16408b5851d0c2e429b7659908` (`27,070` bytes optimized)
 - **Deployer Account:** `GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS` (`v2-deployer`, Testnet only)
@@ -44,7 +44,7 @@ Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` 
 
 ## 📍 Escrow v1 — Kept for Existing Payments Only
 - **Contract Address (ID):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`
-- **Status:** kept for existing payments only (currently still referenced by live `gigpay.tech` until frontend v2 integration lands in Sprint 2 D2/D3). Historical metrics in `EVIDENCE_TABLE.md` and `METRICS.md` use this contract. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
+- **Status:** kept for existing payments only. Since PR #15 (Sprint 2 D3.4) the GigPay app funds no new escrows here; escrows already funded on v1 still read and release through it. Historical metrics in `EVIDENCE_TABLE.md` and `METRICS.md` use this contract. Older contracts are listed under [Deprecated contracts](#deprecated-contracts) below.
 - **Network:** Stellar Testnet (contract built with soroban-sdk 22)
 - **WASM Hash:** `ea681b9739ada34e82b3d60158fb5fa75418e315488ee74074ce57b1180afdea`
 - **Deployer Account:** `GBUGBTYQ2U6MRYE3JN4Q4S2NVT2CBJNTMHOV2IWDIZ7HRFBLFI6UYG4E`
@@ -57,7 +57,7 @@ Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` 
 ## 📁 Code Repository Mapping
 1. **Rust Smart Contract:** located at `contracts/gigpay_escrow/src/lib.rs` (soroban-sdk 22.0.8, unchanged since `ebb2a7a`; 10/10 passing unit & auth tests in `contracts/gigpay_escrow/src/test.rs`)
 2. **Compiled WASM Binary:** not tracked in git. Build it with `stellar contract build` (or `cargo build --target wasm32v1-none --release`) in `contracts/gigpay_escrow`; output goes to `target/wasm32v1-none/release/gigpay_escrow.wasm`.
-3. **Frontend Connection:** Configured in `src/lib/stellar.js` and `src/context/TaskContext.jsx`, referencing `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`.
+3. **Frontend Connection:** Configured in `src/lib/stellar.js`, `src/lib/escrowV2.js` and `src/context/TaskContext.jsx`. Since PR #15, new escrows use Escrow v2 (`CATD5OZ…EUPB`) through `src/lib/escrowV2.js`; legacy escrows funded before the switch stay on v1 (`CAUU2O5Z…7RD3`).
 
 ## Contract lifetime and capacity
 - **Storage lifetime (TTL):** the contract's instance and Wasm code were extended on Nov 5, 2026 to the network maximum (~180 days, until about **May 4, 2027**), [tx b408effa…](https://stellar.expert/explorer/testnet/tx/b408effa5a8a02e99a810a95f6b2311039ba740343e8fa96cb9b8dfc8d71bc7f). Check or renew with `node scripts/extend_contract_ttl.mjs` (dry run by default; `--submit` to extend).
@@ -71,4 +71,4 @@ These are no longer used by the app and are not counted in any GigPay number.
 |---|---|---|---|
 | [`CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH`](https://stellar.expert/explorer/testnet/contract/CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH) | Stellar Testnet | Deprecated | July 2026 hackathon prototype. The app switched to `CAUU2O5Z…7RD3` on Sep 20, 2026. Stellar Expert shows no calls to it (checked Dec 1, 2026). |
 
-v1 (`CAUU2O5Z…7RD3`) is kept for existing payments only while v2 (`CATD5OZ…EUPB`) is wired into the frontend in Sprint 2 D2/D3.
+v1 (`CAUU2O5Z…7RD3`) is kept for existing payments only. Since PR #15, the app funds new escrows on v2 (`CATD5OZ…EUPB`).

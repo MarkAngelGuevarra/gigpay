@@ -65,6 +65,13 @@ export const V2_TEAM_TEST_WALLETS = [
   'GACMGTLYNJAGQBMEAP2V4O5PT56PMO4LLQK5BQ3MCNAI5B6YIIOEOVIU', // v2-team-arbitrator
 ];
 
+// Team QA wallets for the PR #15 v2 UI smoke test on the Vercel preview (Escrow v2 Task #10, Dec 23, 2026):
+// never count as users.
+export const V2_UI_QA_WALLETS = [
+  'GDBEWFKMEYLB2Z5V24YVYK2SV3KB5FKKIDHBQ5EK3CCPX2E3QLSIO3FD', // v2-ui-qa-client
+  'GC4DYP3Y7OM7QOYYBDA6OIDUIE5CK7N2A6DDKWSAD3NI5WPS6QUOC42Z', // v2-ui-qa-freelancer
+];
+
 export const TEAM_WALLETS = new Set([
   DEFAULT_FREELANCER_TESTNET_ADDRESS,
   DEMO_FREELANCER_KEY,
@@ -73,6 +80,7 @@ export const TEAM_WALLETS = new Set([
   QA_TEST_CLIENT_WALLET,
   ...TEAM_DEVICE_PRACTICE_WALLETS,
   ...V2_TEAM_TEST_WALLETS,
+  ...V2_UI_QA_WALLETS,
 ]);
 
 // Eight wallets created by Friendbot within 25 seconds on 2026-11-03 23:45 UTC, then used by a script

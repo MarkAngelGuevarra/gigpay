@@ -21,7 +21,11 @@ import {
   isValidStellarAddress,
   isOfflineMode,
   signAndSubmitSorobanOperation,
+  DEMO_FREELANCER_KEY,
+  DEMO_FUND_TX_HASH,
+  DEMO_RELEASE_TX_HASH,
 } from './stellar.js';
+import { isOfflineDemoEnabled } from './env.js';
 
 export { V2_ESCROW_CONTRACT_ID };
 
@@ -41,6 +45,13 @@ export const V2_LIMITS = Object.freeze({
   DISPUTE_ESCALATION_DELAY_SECS: 259_200,
   MIN_ESCROW_STROOPS: 1_000_000n,
   CLOCK_SKEW_BUFFER_SECS: 300,
+});
+
+/** Windows GigPay asks for when it funds a v2 escrow (the rules summary on Fund and Accept quotes them). */
+export const V2_DEFAULT_WINDOWS = Object.freeze({
+  ACCEPT_SECS: 48 * 3600,
+  DELIVERY_SECS: 7 * 86400,
+  REVIEW_SECS: V2_LIMITS.MIN_REVIEW_WINDOW_SECS,
 });
 
 export const V2_TASK_STATUS = Object.freeze({
@@ -532,9 +543,9 @@ export const findFundedV2EscrowId = async (
 
 /** Computes clock-skew-safe v2 deadline parameters from user preset windows. */
 export const buildV2Deadlines = ({
-  acceptWindowSecs = 48 * 3600,
-  deliveryWindowSecs = 7 * 86400,
-  reviewWindowSecs = V2_LIMITS.MIN_REVIEW_WINDOW_SECS,
+  acceptWindowSecs = V2_DEFAULT_WINDOWS.ACCEPT_SECS,
+  deliveryWindowSecs = V2_DEFAULT_WINDOWS.DELIVERY_SECS,
+  reviewWindowSecs = V2_DEFAULT_WINDOWS.REVIEW_SECS,
   nowSecs = Math.floor(Date.now() / 1000),
 } = {}) => {
   const buf = V2_LIMITS.CLOCK_SKEW_BUFFER_SECS;
@@ -589,8 +600,16 @@ export const submitV2FundTask = async (
   if (stroops < V2_LIMITS.MIN_ESCROW_STROOPS) {
     throw new Error(V2_ERROR_MAP[4].message);
   }
-  const parties = validateEscrowParties(clientAddress, freelancerAddress);
-  if (!parties.valid) throw new Error(parties.error);
+  // Offline demo / Dual-Role Sandbox (the same test signAndSubmitSorobanOperation uses): nothing reaches
+  // Stellar, so there are no network checks and a blank payout uses the demo freelancer key, as on v1.
+  // A real escrow never falls back to it: it needs the freelancer's own address.
+  const simulationOnly = isV2SimulationOnly(offlineDemo);
+  const requestedPayout = typeof freelancerAddress === 'string' ? freelancerAddress.trim() : '';
+  const payoutAddress = requestedPayout || (simulationOnly ? DEMO_FREELANCER_KEY : '');
+  if (!simulationOnly || requestedPayout) {
+    const parties = validateEscrowParties(clientAddress, payoutAddress);
+    if (!parties.valid) throw new Error(parties.error);
+  }
   if (arbitrator && !isValidStellarAddress(arbitrator)) {
     throw new Error(V2_ERROR_MAP[13].message);
   }
@@ -600,16 +619,22 @@ export const submitV2FundTask = async (
   const finalDelivery = Number(deliveryDeadline || defaults.deliveryDeadline);
   const finalReview = Number(reviewWindowSecs || defaults.reviewWindowSecs);
 
-  const payoutCheck = await checkPayout(freelancerAddress);
-  if (!payoutCheck.ok) throw new Error(payoutCheck.error);
-  const balanceCheck = await checkBalance(clientAddress, amount);
-  if (!balanceCheck.sufficient) throw new Error(balanceCheck.error);
+  let payoutWarning = null;
+  if (!simulationOnly) {
+    const payoutCheck = await checkPayout(payoutAddress);
+    if (!payoutCheck.ok) throw new Error(payoutCheck.error);
+    payoutWarning = payoutCheck.warning || null;
+    const balanceCheck = await checkBalance(clientAddress, amount);
+    if (!balanceCheck.sufficient) throw new Error(balanceCheck.error);
+  }
 
+  // In simulation the signer returns before using the operation, and demo keys (GBDEMO_…) aren't real
+  // addresses, so the contract call is only built for a real escrow.
   const contract = new StellarSdk.Contract(contractId);
-  const operation = contract.call(
+  const operation = simulationOnly ? null : contract.call(
     'fund_task',
     StellarSdk.nativeToScVal(clientAddress, { type: 'address' }),
-    StellarSdk.nativeToScVal(freelancerAddress, { type: 'address' }),
+    StellarSdk.nativeToScVal(payoutAddress, { type: 'address' }),
     StellarSdk.nativeToScVal(tokenAddress, { type: 'address' }),
     StellarSdk.nativeToScVal(stroops, { type: 'i128' }),
     StellarSdk.nativeToScVal(BigInt(finalAccept), { type: 'u64' }),
@@ -621,12 +646,12 @@ export const submitV2FundTask = async (
   const res = await execute({
     signerAddress: clientAddress,
     operation,
-    offlineDemo,
+    offlineDemo: simulationOnly,
     onSigned: typeof onSigned === 'function'
       ? (info) => onSigned({
           ...info,
           clientAddress,
-          freelancerAddress,
+          freelancerAddress: payoutAddress,
           contractId,
           acceptDeadline: finalAccept,
           deliveryDeadline: finalDelivery,
@@ -641,14 +666,25 @@ export const submitV2FundTask = async (
     contractId,
     onChainTaskId: res.returnValue ? Number(res.returnValue) : null,
     clientAddress,
-    freelancerAddress,
+    freelancerAddress: payoutAddress,
     acceptDeadline: finalAccept,
     deliveryDeadline: finalDelivery,
     reviewWindowSecs: finalReview,
     arbitrator,
-    payoutWarning: payoutCheck.warning || null,
+    payoutWarning,
     explorerUrl: res.explorerUrl ?? buildExplorerTxUrl(res.hash),
   };
+};
+
+// Offline demo / Dual-Role Sandbox (the signer's own test): nothing reaches Stellar. A demo-funded v2 task
+// has no on-chain ID, so a placeholder lets the demo flow run; it is never sent. A real escrow without an
+// ID still fails closed.
+const isV2SimulationOnly = (offlineDemo) => Boolean(offlineDemo) || isOfflineDemoEnabled();
+const resolveV2TaskId = (taskId, offlineDemo) => {
+  const id = toU64TaskId(taskId);
+  if (id !== null) return id;
+  if (isV2SimulationOnly(offlineDemo)) return 0n;
+  throw new Error(V2_ERROR_MAP[18].message);
 };
 
 const invokeTaskAction = async ({
@@ -659,13 +695,12 @@ const invokeTaskAction = async ({
   offlineDemo = false,
   execute = signAndSubmitSorobanOperation,
 }) => {
-  const operation = new StellarSdk.Contract(contractId).call(method, ...scArgs);
+  const operation = isV2SimulationOnly(offlineDemo) ? null : new StellarSdk.Contract(contractId).call(method, ...scArgs);
   return execute({ signerAddress, operation, offlineDemo });
 };
 
 export const submitV2CancelTask = async ({ clientAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'cancel_task',
     signerAddress: clientAddress,
@@ -677,8 +712,7 @@ export const submitV2CancelTask = async ({ clientAddress, taskId, contractId = V
 };
 
 export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'accept_task',
     signerAddress: freelancerAddress,
@@ -690,8 +724,7 @@ export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId
 };
 
 export const submitV2SubmitWork = async ({ freelancerAddress, taskId, proofHash, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   const bytes = proofHash instanceof Uint8Array ? proofHash : hexToBytes32(proofHash);
   return invokeTaskAction({
     method: 'submit_work',
@@ -717,15 +750,15 @@ export const submitV2ApproveTask = async (
   { clientAddress, taskId, expectedProofHash = null, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false },
   { readTask = getV2Task, ...deps } = {}
 ) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
 
   const expectedHex = expectedProofHash
     ? (expectedProofHash instanceof Uint8Array ? bytesToHex(expectedProofHash) : bytesToHex(String(expectedProofHash)))
     : null;
   if (expectedProofHash && !expectedHex) throw new Error('Hash must be a 64-character hex string (32 bytes).');
 
-  if (!(offlineDemo || isOfflineMode())) {
+  // Skipped only when nothing can reach Stellar (the signer's own test), never for a real send.
+  if (!isV2SimulationOnly(offlineDemo)) {
     let live = null;
     try {
       live = await readTask(id, { contractId });
@@ -739,7 +772,7 @@ export const submitV2ApproveTask = async (
     }
   }
 
-  return invokeTaskAction({
+  const res = await invokeTaskAction({
     method: 'approve_task',
     signerAddress: clientAddress,
     scArgs: [StellarSdk.nativeToScVal(id, { type: 'u64' }), toOptionBytes32ScVal(expectedProofHash)],
@@ -747,11 +780,12 @@ export const submitV2ApproveTask = async (
     offlineDemo,
     ...deps,
   });
+  // A demo release is recorded with the release placeholder, as on v1, never the fund placeholder.
+  return res?.isDemo && res.hash === DEMO_FUND_TX_HASH ? { ...res, hash: DEMO_RELEASE_TX_HASH } : res;
 };
 
 export const submitV2ClaimDeliveryTimeout = async ({ clientAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'claim_delivery_timeout',
     signerAddress: clientAddress,
@@ -763,8 +797,7 @@ export const submitV2ClaimDeliveryTimeout = async ({ clientAddress, taskId, cont
 };
 
 export const submitV2ClaimReviewTimeout = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'claim_review_timeout',
     signerAddress: freelancerAddress,
@@ -776,8 +809,7 @@ export const submitV2ClaimReviewTimeout = async ({ freelancerAddress, taskId, co
 };
 
 export const submitV2RaiseDispute = async ({ callerAddress, taskId, reasonHash, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   const bytes = reasonHash instanceof Uint8Array ? reasonHash : hexToBytes32(reasonHash);
   return invokeTaskAction({
     method: 'raise_dispute',
@@ -794,8 +826,7 @@ export const submitV2RaiseDispute = async ({ callerAddress, taskId, reasonHash, 
 };
 
 export const submitV2ResolveDispute = async ({ disputerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'resolve_dispute',
     signerAddress: disputerAddress,
@@ -807,8 +838,7 @@ export const submitV2ResolveDispute = async ({ disputerAddress, taskId, contract
 };
 
 export const submitV2RefundByFreelancer = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'refund_by_freelancer',
     signerAddress: freelancerAddress,
@@ -830,8 +860,7 @@ export const submitV2ProposeSettlement = async (
   { proposerAddress, taskId, clientAmount, freelancerAmount, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false },
   deps = {}
 ) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   const clientStroops = parseNonNegativeXlmToStroops(clientAmount);
   const flStroops = parseNonNegativeXlmToStroops(freelancerAmount);
   return invokeTaskAction({
@@ -861,8 +890,7 @@ export const submitV2AcceptSettlement = async (
   },
   deps = {}
 ) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'accept_settlement',
     signerAddress: acceptorAddress,
@@ -883,8 +911,7 @@ export const submitV2ClaimPayout = async (
   { signerAddress, recipientAddress = signerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false },
   deps = {}
 ) => {
-  const id = toU64TaskId(taskId);
-  if (id === null) throw new Error(V2_ERROR_MAP[18].message);
+  const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'claim_payout',
     signerAddress,

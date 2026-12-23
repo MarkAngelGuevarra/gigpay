@@ -348,8 +348,14 @@ export const HORIZON_URL = sanitizeStellarEndpoint(getEnvVar('VITE_HORIZON_URL',
 export const FRIENDBOT_URL = sanitizeStellarEndpoint(getEnvVar('VITE_FRIENDBOT_URL', DEFAULT_FRIENDBOT_URL), DEFAULT_FRIENDBOT_URL);
 export const V1_ESCROW_CONTRACT_ID = 'CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3';
 export const V2_ESCROW_CONTRACT_ID = 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
-export const DEFAULT_TESTNET_CONTRACT_ID = V1_ESCROW_CONTRACT_ID;
+// New Testnet escrows are funded on Escrow v2 (Sprint 2 D3.4, PR #15). Tasks keep the contract they were
+// funded on: legacy v1 rows still read and release through V1_FLOW_CONTRACT_ID below.
+export const DEFAULT_TESTNET_CONTRACT_ID = V2_ESCROW_CONTRACT_ID;
 export const GIGPAY_ESCROW_CONTRACT_ID = String(getEnvVar('VITE_GIGPAY_ESCROW_CONTRACT_ID', DEFAULT_TESTNET_CONTRACT_ID)).trim() || DEFAULT_TESTNET_CONTRACT_ID;
+// The legacy entry points (fund_task / get_task / approve_task with u32 IDs) exist only on Escrow v1, so
+// they never follow the default to v2. A custom local contract (STANDALONE) keeps its earlier behaviour.
+export const V1_FLOW_CONTRACT_ID =
+  GIGPAY_ESCROW_CONTRACT_ID === V2_ESCROW_CONTRACT_ID ? V1_ESCROW_CONTRACT_ID : GIGPAY_ESCROW_CONTRACT_ID;
 // Fail-closed allowlist: Testnet trusts only the published v1 and v2 escrows. A custom contract from
 // VITE_GIGPAY_ESCROW_CONTRACT_ID is trusted only on a local STANDALONE network.
 export const SUPPORTED_ESCROW_CONTRACT_IDS = new Set(
@@ -745,7 +751,7 @@ export const simulateFundTask = async ({
 
   const horizon = createHorizonServer();
   const account = await withTimeout(horizon.loadAccount(clientAddress), NETWORK_LOAD_TIMEOUT_MS);
-  const contract = new StellarSdk.Contract(GIGPAY_ESCROW_CONTRACT_ID);
+  const contract = new StellarSdk.Contract(V1_FLOW_CONTRACT_ID);
 
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE,
@@ -1256,7 +1262,7 @@ export const getOnChainTask = async (onChainTaskId, { server = sorobanServer } =
     fee: StellarSdk.BASE_FEE,
     networkPassphrase: PASSPHRASE
   })
-    .addOperation(new StellarSdk.Contract(GIGPAY_ESCROW_CONTRACT_ID).call('get_task', StellarSdk.nativeToScVal(id, { type: 'u32' })))
+    .addOperation(new StellarSdk.Contract(V1_FLOW_CONTRACT_ID).call('get_task', StellarSdk.nativeToScVal(id, { type: 'u32' })))
     .setTimeout(60)
     .build();
   const sim = await withTimeout(server.simulateTransaction(tx), NETWORK_RPC_TIMEOUT_MS);
@@ -1360,7 +1366,7 @@ export const simulateApproveTask = async ({ clientAddress, taskId, offlineDemo =
   }
   const horizon = createHorizonServer();
   const account = await withTimeout(horizon.loadAccount(clientAddress), NETWORK_LOAD_TIMEOUT_MS);
-  const contract = new StellarSdk.Contract(GIGPAY_ESCROW_CONTRACT_ID);
+  const contract = new StellarSdk.Contract(V1_FLOW_CONTRACT_ID);
 
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE,

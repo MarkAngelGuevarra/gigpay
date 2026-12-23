@@ -7,6 +7,7 @@ import onchainData from '../data/onchainEscrows.json';
 import { isTeamWallet, isScriptedTestWallet, buildPublicLedger, ledgerToCsv } from '../lib/ledgerIntegrity';
 import {
   GIGPAY_ESCROW_CONTRACT_ID,
+  V2_ESCROW_CONTRACT_ID,
   SOROBAN_RPC_URL,
   STELLAR_NETWORK_NAME,
   buildExplorerAccountUrl,
@@ -56,6 +57,8 @@ const VerificationLedgerModal = ({ isOpen, onClose }) => {
   const { tasks, ledgerRecords } = useTasks();
   const { addToast } = useToast() || {};
   const snapshotActive = isStaticTestnetSnapshotEnabled();
+  // The snapshot is Escrow v1 history: show the contract it was read from, and name the one new escrows use.
+  const snapshotContractId = snapshotActive ? onchainData.contractId || GIGPAY_ESCROW_CONTRACT_ID : GIGPAY_ESCROW_CONTRACT_ID;
 
   const staticEscrows = useMemo(
     () => (snapshotActive ? (onchainData.escrows || []) : []),
@@ -195,10 +198,19 @@ const VerificationLedgerModal = ({ isOpen, onClose }) => {
         {/* Contract metadata strip */}
         <div className="mb-5 grid grid-cols-1 gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 text-[13px] md:grid-cols-3">
           <div className="min-w-0">
-            <div className="text-[12px] font-medium text-[var(--text-muted)]">Contract ID</div>
-            <code className="gp-mono mt-0.5 block break-all text-[12.5px] text-[var(--text-primary)]">
-              {GIGPAY_ESCROW_CONTRACT_ID}
+            <div className="text-[12px] font-medium text-[var(--text-muted)]">
+              {snapshotActive ? 'Contract ID (snapshot rows)' : 'Contract ID'}
+            </div>
+            <code data-testid="ledger-contract-id" className="gp-mono mt-0.5 block break-all text-[12.5px] text-[var(--text-primary)]">
+              {snapshotContractId}
             </code>
+            {snapshotActive && snapshotContractId !== GIGPAY_ESCROW_CONTRACT_ID && (
+              <div data-testid="ledger-new-escrows-contract" className="mt-1 break-all text-[12px] text-[var(--text-muted)]">
+                Escrow v1 history. New escrows use{' '}
+                <code className="gp-mono">{GIGPAY_ESCROW_CONTRACT_ID}</code>
+                {GIGPAY_ESCROW_CONTRACT_ID === V2_ESCROW_CONTRACT_ID ? ' (Escrow v2).' : '.'}
+              </div>
+            )}
           </div>
           <div className="min-w-0">
             <div className="text-[12px] font-medium text-[var(--text-muted)]">Network RPC</div>
