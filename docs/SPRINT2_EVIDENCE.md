@@ -11,7 +11,7 @@ Statuses are GigPay's own reading, not a program sign-off. All work is on Stella
 | Criterion | Status | Evidence |
 |:---|:---|:---|
 | (a) At least 30 automated checks, including wrong-person and wrong-timing cases | Done | 38 tests in `contracts/gigpay_escrow_v2/src/test.rs`, run by CI on every push |
-| (b) A release during a disagreement is blocked, in tests and on Testnet | Done | `approve_task` on a Disputed task is refused with `Error(Contract, #20) TaskDisputed` (flow 3, [`deployments/testnet-v2.json`](../deployments/testnet-v2.json)) |
+| (b) A release during a disagreement is blocked, in tests and on Testnet | Done | `approve_task` on a Disputed task is refused with `Error(Contract, #20) TaskDisputed` (flow 3, [`deployments/testnet-v2.json`](../deployments/testnet-v2.json)). The refusal comes from simulating the call against Testnet, so there is no transaction link for it |
 | (c) Every way a payment can end has a Testnet transaction | Partly | 7 of 9 proof flows are complete. Flows 1–4 are on `main`; flows 5, 7 and 8 are recorded in draft PR [#11](https://github.com/MarkAngelGuevarra/gigpay/pull/11). Flow 6 (review timeout) and flow 9 (opt-in arbitration ruling) can be claimed from December 24, 2026, 03:12 and 03:16 UTC |
 | (d) Contract address and source version published | Done | [`DEPLOYED_CONTRACT.md`](../DEPLOYED_CONTRACT.md), tag `contract-v2`: `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB` |
 | (e) A test with 300 payments passes | Done | `test_scale_300_persistent_escrows` |
