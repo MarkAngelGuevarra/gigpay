@@ -23,6 +23,7 @@ import {
 } from '../lib/escrowV2.js';
 import {
   V2_TEAM_TEST_WALLETS,
+  V2_UI_QA_WALLETS,
   isTeamWallet,
   labelLedgerRecord,
   findTaskForEscrow,
@@ -157,7 +158,9 @@ describe('Sprint 2 D3.1 — Escrow v2 pure-ESM adapter and dual-contract foundat
     expect(resolveTaskContractVersion({ contract_id: V2_ESCROW_CONTRACT_ID })).toBe('v2');
 
     expect(V2_TEAM_TEST_WALLETS).toHaveLength(4);
-    for (const wallet of V2_TEAM_TEST_WALLETS) {
+    // PR #15 smoke-test QA wallets are team wallets too.
+    expect(V2_UI_QA_WALLETS).toHaveLength(2);
+    for (const wallet of [...V2_TEAM_TEST_WALLETS, ...V2_UI_QA_WALLETS]) {
       expect(isTeamWallet(wallet)).toBe(true);
       const row = labelLedgerRecord({ txHash: HASH_A, clientWallet: wallet, freelancerWallet: FREELANCER });
       expect(row.countsAsOutsideUser).toBe(false);
