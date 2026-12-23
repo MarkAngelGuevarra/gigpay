@@ -121,7 +121,7 @@ describe('docs after the v2 switch', () => {
   const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
   it('no longer say the app is still on v1, and keep v1 documented for existing escrows', () => {
-    const stale = /still (points to|uses|referenced by live)[^.]*v1|until (D2\/D3|the v2 UI cutover|frontend v2 integration)|pending Sprint 2 D2\/D3/i;
+    const stale = /still (points to|uses|referenced by live)[^.]*v1|until (D2\/D3|the v2 UI cutover|frontend v2 integration)|pending Sprint 2 D2\/D3|wired into the frontend in Sprint 2 D2\/D3/i;
     for (const rel of ['README.md', 'DEPLOYED_CONTRACT.md', 'docs/DISPUTE_RESOLUTION.md']) {
       const doc = read(rel);
       expect(doc, rel).not.toMatch(stale);

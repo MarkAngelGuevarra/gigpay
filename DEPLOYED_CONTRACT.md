@@ -57,7 +57,7 @@ Executed with team Testnet wallets (`GAXX2PXI...BAYG` client, `GAPQPUY2...UQBI` 
 ## 📁 Code Repository Mapping
 1. **Rust Smart Contract:** located at `contracts/gigpay_escrow/src/lib.rs` (soroban-sdk 22.0.8, unchanged since `ebb2a7a`; 10/10 passing unit & auth tests in `contracts/gigpay_escrow/src/test.rs`)
 2. **Compiled WASM Binary:** not tracked in git. Build it with `stellar contract build` (or `cargo build --target wasm32v1-none --release`) in `contracts/gigpay_escrow`; output goes to `target/wasm32v1-none/release/gigpay_escrow.wasm`.
-3. **Frontend Connection:** Configured in `src/lib/stellar.js` and `src/context/TaskContext.jsx`, referencing `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`.
+3. **Frontend Connection:** Configured in `src/lib/stellar.js`, `src/lib/escrowV2.js` and `src/context/TaskContext.jsx`. Since PR #15, new escrows use Escrow v2 (`CATD5OZ…EUPB`) through `src/lib/escrowV2.js`; legacy escrows funded before the switch stay on v1 (`CAUU2O5Z…7RD3`).
 
 ## Contract lifetime and capacity
 - **Storage lifetime (TTL):** the contract's instance and Wasm code were extended on Nov 5, 2026 to the network maximum (~180 days, until about **May 4, 2027**), [tx b408effa…](https://stellar.expert/explorer/testnet/tx/b408effa5a8a02e99a810a95f6b2311039ba740343e8fa96cb9b8dfc8d71bc7f). Check or renew with `node scripts/extend_contract_ttl.mjs` (dry run by default; `--submit` to extend).
@@ -71,4 +71,4 @@ These are no longer used by the app and are not counted in any GigPay number.
 |---|---|---|---|
 | [`CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH`](https://stellar.expert/explorer/testnet/contract/CBRTDAFRUCLVRVYTDMRYM26RPMXC67VO7VMY7ZNVBBR2NVARLOF2KYMH) | Stellar Testnet | Deprecated | July 2026 hackathon prototype. The app switched to `CAUU2O5Z…7RD3` on Sep 20, 2026. Stellar Expert shows no calls to it (checked Dec 1, 2026). |
 
-v1 (`CAUU2O5Z…7RD3`) is kept for existing payments only while v2 (`CATD5OZ…EUPB`) is wired into the frontend in Sprint 2 D2/D3.
+v1 (`CAUU2O5Z…7RD3`) is kept for existing payments only. Since PR #15, the app funds new escrows on v2 (`CATD5OZ…EUPB`).

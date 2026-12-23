@@ -16,7 +16,7 @@ This page documents the dispute freeze as it works today (written November 6, 20
 
 The deployed contract (`CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`, `contracts/gigpay_escrow/src/lib.rs`) has only `fund_task`, `approve_task` and `get_task`. It stores no dispute, refund or cancel state. `approve_task` only checks that the client signed and that the escrow was not already released.
 
-So the freeze is enforced by the GigPay app and its database, not on-chain. Someone holding the client's secret key could still call `approve_task` directly, for example from Stellar Lab or the CLI, and the contract would release the funds. This is the main open security limit (THREAT-09 in [SECURITY_AUDIT.md](../SECURITY_AUDIT.md)). A replacement contract (v2) with on-chain dispute and refund is proposed in the revised SOW. It is planned, pending approval, and not built.
+So the freeze is enforced by the GigPay app and its database, not on-chain. Someone holding the client's secret key could still call `approve_task` directly, for example from Stellar Lab or the CLI, and the contract would release the funds. This is the main open security limit (THREAT-09 in [SECURITY_AUDIT.md](../SECURITY_AUDIT.md)). A replacement contract (v2) with on-chain dispute and refund is proposed in the revised SOW. It is planned, pending approval, and not built. (This reflects the November 2026 v1 baseline, before the December 2026 Escrow v2 deployment documented below.)
 
 ## Who can do what
 
@@ -69,7 +69,7 @@ There is no administrator screen. The database trigger does not restrict writes 
 
 ## Limits
 
-- **No on-chain freeze.** See above. The freeze holds only for releases made through GigPay. A v2 contract with an on-chain dispute state is proposed in the revised SOW (pending approval).
+- **No on-chain freeze.** See above. The freeze holds only for releases made through GigPay. A v2 contract with an on-chain dispute state is proposed in the revised SOW (pending approval). (This reflects the November 2026 v1 baseline, before the December 2026 Escrow v2 deployment documented below.)
 - **No refund or cancel.** The contract cannot return funds to the client. If the two sides never agree, the Testnet XLM stays locked in the contract.
 - **No arbitration.** GigPay has no third-party arbitration.
 - **Local-only tasks.** A task that has no database row (offline demo only) is frozen only in that browser.
