@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import fs from 'node:fs';
 import * as StellarSdk from '@stellar/stellar-sdk';
 import {
   V1_ESCROW_CONTRACT_ID,
@@ -24,6 +25,7 @@ import {
 import {
   V2_TEAM_TEST_WALLETS,
   V2_UI_QA_WALLETS,
+  D2_WALLET_PAYMENT_WALLETS,
   isTeamWallet,
   labelLedgerRecord,
   findTaskForEscrow,
@@ -160,7 +162,13 @@ describe('Sprint 2 D3.1 — Escrow v2 pure-ESM adapter and dual-contract foundat
     expect(V2_TEAM_TEST_WALLETS).toHaveLength(4);
     // PR #15 smoke-test QA wallets are team wallets too.
     expect(V2_UI_QA_WALLETS).toHaveLength(2);
-    for (const wallet of [...V2_TEAM_TEST_WALLETS, ...V2_UI_QA_WALLETS]) {
+    // The founder's xBull and Albedo accounts for the D2 wallet payments, too.
+    expect(D2_WALLET_PAYMENT_WALLETS).toHaveLength(2);
+    // The indexing script keeps its own copy of the list; a wallet missing there would count as a user.
+    const indexScript = fs.readFileSync('scripts/index_escrows.mjs', 'utf8');
+    for (const wallet of [...V2_TEAM_TEST_WALLETS, ...V2_UI_QA_WALLETS, ...D2_WALLET_PAYMENT_WALLETS]) {
+      expect(StellarSdk.StrKey.isValidEd25519PublicKey(wallet)).toBe(true);
+      expect(indexScript).toContain(`${wallet}:`);
       expect(isTeamWallet(wallet)).toBe(true);
       const row = labelLedgerRecord({ txHash: HASH_A, clientWallet: wallet, freelancerWallet: FREELANCER });
       expect(row.countsAsOutsideUser).toBe(false);
