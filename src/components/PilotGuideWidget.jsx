@@ -397,7 +397,7 @@ export default function PilotGuideWidget() {
             addToast('Practice Testnet wallet connected. Test XLM may take up to 30 seconds to arrive.', 'success');
           } else if (typeof connectWallet === 'function') {
             await connectWallet();
-            addToast('Varial wallet connected!', 'success');
+            addToast('Varial Wallet connected!', 'success');
           }
           const walletBtn = document.querySelector('.btn-outline');
           if (walletBtn) spotlightElement(walletBtn);

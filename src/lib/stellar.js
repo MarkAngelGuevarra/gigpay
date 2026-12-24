@@ -1,34 +1,17 @@
-import freighterApi from '@stellar/freighter-api';
 import * as StellarSdk from '@stellar/stellar-sdk';
 import { isDisputeActive } from './taskLifecycle.js';
 import { getEnvVar, getRawEnvVar, isOfflineDemoEnabled } from './env.js';
+import { withTimeout } from './withTimeout.js';
+import { varialConnector, VARIAL_WALLET_NAME } from './wallet/varialConnector.js';
+import { connectWithWallet, signWithWallet } from './wallet/walletSession.js';
 
-const {
-  isAllowed,
-  setAllowed,
-  requestAccess,
-  isConnected,
-  getAddress,
-  getPublicKey = getAddress,
-  getNetwork,
-  signTransaction
-} = freighterApi || {};
+// The wallet that connects and signs. Everything below goes through the connector's shared interface.
+const walletConnector = varialConnector;
 
-// Utility to prevent infinite hanging if Freighter is blocked by Edge/Antivirus
 // Network waits sized for a classroom on one shared Wi-Fi: 5s/10s caps made healthy-but-slow Horizon and
 // Soroban RPC answers fail (seen in the Nov 11, 2026 dry run). Nothing is sent before these steps finish.
 export const NETWORK_LOAD_TIMEOUT_MS = 15000;
 export const NETWORK_RPC_TIMEOUT_MS = 20000;
-
-const withTimeout = (promise, ms) => {
-  let timerId;
-  const timeoutPromise = new Promise((_, reject) => {
-    timerId = setTimeout(() => reject(new Error('TIMEOUT')), ms);
-  });
-  return Promise.race([promise, timeoutPromise]).finally(() => {
-    clearTimeout(timerId);
-  });
-};
 
 // A simulated public key used exclusively if the real wallet fails to load
 export const DEMO_PUBLIC_KEY = 'GBDEMO_GIGPAY_WALLET_FALLBACK_ACTIVE_V9XQ3P';
@@ -70,10 +53,11 @@ export const isOfflineMode = () =>
   isOfflineDemoEnabled() ||
   (typeof globalThis !== 'undefined' && globalThis.GIGPAY_DISABLE_SIMULATOR_SIGNER === true);
 
-export const isEphemeralSignerAllowed = (network = NETWORK) => {
-  const normalized = String(network || '').trim().toUpperCase();
-  return (normalized === 'TESTNET' || normalized === 'STANDALONE' || normalized === 'LOCAL') && !isOfflineMode();
-};
+/** Practice wallets exist on Testnet and local networks only, never on Mainnet. */
+export const isPracticeWalletNetwork = (network = NETWORK) =>
+  ['TESTNET', 'STANDALONE', 'LOCAL'].includes(String(network || '').trim().toUpperCase());
+
+export const isEphemeralSignerAllowed = (network = NETWORK) => isPracticeWalletNetwork(network) && !isOfflineMode();
 // GIGPAY_DISABLE_SIMULATOR_SIGNER lets test suites run the full flow in offline demo mode, so routine test
 // runs do not create escrows on the shared production contract (and pollute its evidence).
 
@@ -196,7 +180,7 @@ const storeEphemeralKeys = (publicKey, secretKey) => {
 };
 
 // One reader for every signing path (an earlier sessionStorage-only read made accepting a task hang for
-// 30s on Freighter after the tab was reopened).
+// 30s on the wallet extension after the tab was reopened).
 const readStoredEphemeralKeys = () => {
   try {
     if (practiceWalletOwner) {
@@ -436,141 +420,33 @@ export const checkSorobanRpcHealth = async () => {
   }
 };
 
-const unwrapFreighterError = (error) => {
-  if (!error) return '';
-  if (typeof error === 'string') return error;
-  if (typeof error?.message === 'string' && error.message) return error.message;
-  if (error?.code !== undefined) return `Freighter error (${error.code})`;
-  return String(error);
-};
-
-const signXdrWithFreighter = async (xdr, address, { returnEnvelope = false } = {}) => {
-  const signResult = await withTimeout(
-    signTransaction(xdr, {
-      networkPassphrase: PASSPHRASE,
-      ...(address ? { address } : {})
-    }),
-    30000
-  );
-
-  if (signResult?.error) {
-    throw new Error(unwrapFreighterError(signResult.error));
-  }
-
-  const signedXdr = typeof signResult === 'string'
-    ? signResult
-    : (signResult?.signedTxXdr || signResult?.signedTransaction || '');
-
-  if (!signedXdr || typeof signedXdr !== 'string') {
-    throw new Error('Freighter did not return a signed transaction.');
-  }
-
+const signXdrWithWallet = async (xdr, address, { returnEnvelope = false } = {}) => {
+  const signedXdr = await signWithWallet(walletConnector, xdr, { address, expectedPassphrase: PASSPHRASE });
   return returnEnvelope
     ? StellarSdk.TransactionBuilder.fromXDR(signedXdr, PASSPHRASE)
     : signedXdr;
 };
 
 /**
- * Checks if Freighter extension is installed and responds to ping.
+ * Checks if the Varial Wallet extension (formerly Freighter) is installed and answering.
  * @returns {Promise<boolean>}
  */
-export const checkFreighterConnection = async () => {
-  try {
-    if (!isConnected) return false;
-    const res = await withTimeout(isConnected(), 2000);
-    if (res?.error) return false;
-    return res === true || res?.isConnected === true;
-  } catch {
-    return false;
-  }
-};
+export const checkFreighterConnection = () => walletConnector.isConnected();
 
 /**
- * Checks if the user has Freighter installed and connected.
+ * Connects the wallet extension, only when it is on this build's network.
  * Falls back to a simulated key only when explicit offline demo mode is enabled.
  */
 export const connectWallet = async () => {
   try {
-    // Try to connect, but give up after 2 seconds if the extension is frozen
-    const connectedResult = await withTimeout(isConnected(), 2000);
-    const connected = connectedResult === true || connectedResult?.isConnected === true;
-
-    if (!connected) {
-      throw new Error("WALLET_NOT_INSTALLED");
-    }
-
-    const isFlagTrue = (res, key) => res === true || res?.[key] === true;
-    let allowedResult = await withTimeout(isAllowed(), 2000);
-    if (allowedResult?.error) {
-      throw new Error(unwrapFreighterError(allowedResult.error));
-    }
-    let allowed = isFlagTrue(allowedResult, 'isAllowed');
-    if (!allowed) {
-      const setAllowedResult = await withTimeout(setAllowed(), 5000);
-      if (setAllowedResult?.error) {
-        throw new Error(unwrapFreighterError(setAllowedResult.error));
-      }
-      allowed = isFlagTrue(setAllowedResult, 'isAllowed');
-      if (!allowed) {
-        allowedResult = await withTimeout(isAllowed(), 2000);
-        allowed = isFlagTrue(allowedResult, 'isAllowed');
-      }
-      if (!allowed) {
-        const deniedErr = new Error("Permission denied in Varial (formerly Freighter).");
-        deniedErr.code = 'WALLET_PERMISSION_DENIED';
-        throw deniedErr;
-      }
-    }
-
-    const access = await withTimeout(requestAccess(), 5000);
-    if (access?.error) throw new Error(unwrapFreighterError(access.error));
-
-    const keyResult = await withTimeout(getPublicKey(), 2000);
-    if (keyResult?.error) throw new Error(unwrapFreighterError(keyResult.error));
-
-    const networkResult = await withTimeout(getNetwork(), 2000);
-    if (networkResult?.error) throw new Error(unwrapFreighterError(networkResult.error));
-
-    const resolvedKey = typeof keyResult === 'string'
-      ? keyResult
-      : (keyResult?.address || access?.address || '');
-    if (!resolvedKey) {
-      throw new Error('Could not read a Stellar public key from Freighter.');
-    }
-
-    const resolvedNetwork = typeof networkResult === 'string'
-      ? networkResult
-      : (networkResult?.network || networkResult?.networkPassphrase || NETWORK);
-    const resolvedPassphrase = typeof networkResult === 'object' && networkResult?.networkPassphrase
-      ? networkResult.networkPassphrase
-      : '';
-
-    if (
-      resolvedPassphrase === StellarSdk.Networks.PUBLIC ||
-      /^(PUBLIC|MAINNET)$/i.test(String(resolvedNetwork || '').trim())
-    ) {
-      const blockedErr = new Error(
-        `Mainnet wallets are disabled. Switch your wallet extension to ${NETWORK === 'STANDALONE' ? 'Local / Standalone' : 'Testnet'}.`
-      );
-      blockedErr.code = 'MAINNET_WALLET_BLOCKED';
-      throw blockedErr;
-    }
-
-    return {
-      publicKey: resolvedKey,
-      network: resolvedNetwork,
-      networkPassphrase: resolvedPassphrase,
-    };
+    return await connectWithWallet(walletConnector, PASSPHRASE);
   } catch (error) {
-    if (
-      error.message === 'WALLET_NOT_INSTALLED' ||
-      error.code === 'MAINNET_WALLET_BLOCKED' ||
-      error.code === 'WALLET_PERMISSION_DENIED' ||
-      !isOfflineDemoEnabled()
-    ) {
+    // A refusal (wrong network, permission denied) or a missing wallet is never turned into a demo wallet.
+    const isRefusal = !!error.code && error.code !== 'WALLET_TIMEOUT';
+    if (isRefusal || error.message === 'WALLET_NOT_INSTALLED' || !isOfflineDemoEnabled()) {
       throw error;
     }
-    console.error("Freighter Extension blocked/frozen. Activating Demo Fallback Mode.", error);
+    console.error("Wallet extension blocked or frozen. Activating Demo Fallback Mode.", error);
     return { publicKey: DEMO_PUBLIC_KEY, network: NETWORK, networkPassphrase: PASSPHRASE };
   }
 };
@@ -614,12 +490,12 @@ export const getAccountBalance = async (publicKey) => {
 };
 
 /**
- * Triggers a Freighter popup asking the user to sign a transaction.
+ * Asks the connected wallet to sign a transaction.
  * If in Demo Mode, automatically simulates a successful signature after a 1.5s delay.
  */
 export const requestWalletSignature = async (publicKey, description, { offlineDemo = false } = {}) => {
   try {
-    // Offline/simulation sessions and demo keys simulate signatures locally without Horizon or Freighter.
+    // Offline/simulation sessions and demo keys simulate signatures locally without Horizon or a wallet.
     if (offlineDemo || isOfflineDemoEnabled() || isDemoWallet(publicKey)) {
       console.log(`[DEMO MODE] Simulating signature for: ${description}`);
       await new Promise(resolve => setTimeout(resolve, 1500)); // Fake loading delay
@@ -656,7 +532,7 @@ export const requestWalletSignature = async (publicKey, description, { offlineDe
 
     // If using an ephemeral student testnet wallet, sign directly with the stored keypair
     const { sec: storedSecKey, pub: storedPubKey } = readStoredEphemeralKeys();
-    if (storedSecKey && storedPubKey && publicKey === storedPubKey) {
+    if (isPracticeWalletNetwork() && storedSecKey && storedPubKey && publicKey === storedPubKey) {
       try {
         const kp = StellarSdk.Keypair.fromSecret(storedSecKey);
         transaction.sign(kp);
@@ -668,7 +544,7 @@ export const requestWalletSignature = async (publicKey, description, { offlineDe
 
     const xdr = transaction.toXDR();
 
-    const signedXdr = await signXdrWithFreighter(xdr, publicKey);
+    const signedXdr = await signXdrWithWallet(xdr, publicKey);
     return { success: true, signedXdr };
   } catch (error) {
     console.error("Wallet Signature Error or Timeout.", error);
@@ -782,7 +658,7 @@ export const simulateFundTask = async ({
 /**
  * Executes the complete fund_task flow:
  * 1. Simulates & prepares the Soroban invocation transaction.
- * 2. Prompts Freighter wallet for user signature.
+ * 2. Asks the connected wallet for the user's signature.
  * 3. Submits signed transaction to Soroban Testnet RPC.
  * 4. Polls for final on-chain transaction confirmation.
  *
@@ -794,13 +670,13 @@ export const simulateFundTask = async ({
  * @returns {Promise<{ success: boolean, hash: string, explorerUrl: string, isDemo: boolean }>}
  */
 /**
- * Normalizes blockchain and Freighter wallet error messages for clean user presentation.
+ * Normalizes blockchain and wallet error messages for clean user presentation.
  * 
  * @param {Error|Object|string} error 
  * @returns {string} Human-friendly error description
  */
 export const TIMEOUT_MESSAGE =
-  "Stellar took too long to answer, so nothing was sent and no money moved. Wait a few seconds and try again. (Using the Varial/Freighter extension? Unlock it first.)";
+  "Stellar took too long to answer, so nothing was sent and no money moved. Wait a few seconds and try again. (Using Varial Wallet, formerly Freighter? Unlock it first.)";
 
 const V2_CONTRACT_ERROR_MESSAGES = {
   1: 'Your connected wallet is not authorized to perform this escrow action.',
@@ -838,8 +714,8 @@ export const formatStellarError = (error) => {
   if (msg.includes("TIMEOUT")) {
     return TIMEOUT_MESSAGE;
   }
-  if (msg.includes("User declined") || msg.includes("User rejected") || msg.includes("declined")) {
-    return "Transaction signing was rejected in Varial (formerly Freighter).";
+  if (/declined|user rejected/i.test(msg)) {
+    return `Transaction signing was rejected in ${VARIAL_WALLET_NAME}.`;
   }
   if (msg.includes("Self-dealing")) {
     return msg;
@@ -1085,7 +961,7 @@ export const checkFreelancerPayoutAccount = async (address, { getBalance = getAc
 /**
  * Executes the complete fund_task flow:
  * 1. Simulates & prepares the Soroban invocation transaction.
- * 2. Signs via Freighter OR automatically via a real Friendbot-funded Ephemeral Testnet keypair in Simulator/Mobile mode.
+ * 2. Signs via Varial Wallet OR automatically via a real Friendbot-funded Ephemeral Testnet keypair in Simulator/Mobile mode.
  * 3. Submits signed transaction to Soroban Testnet RPC.
  * 4. Polls for final on-chain transaction confirmation and records the u32 onChainTaskId.
  *
@@ -1175,8 +1051,8 @@ export const submitFundTask = async ({
       preparedTx.sign(ephemeralSigner.keypair);
       signedTx = preparedTx;
     } else {
-      // Request user signature via Freighter
-      signedTx = await signXdrWithFreighter(preparedTx.toXDR(), effectiveClientAddress, { returnEnvelope: true });
+      // Request user signature via the connected wallet
+      signedTx = await signXdrWithWallet(preparedTx.toXDR(), effectiveClientAddress, { returnEnvelope: true });
     }
 
     if (typeof onSigned === 'function') {
@@ -1417,7 +1293,7 @@ const demoReleaseResult = async (label) => {
 /**
  * Executes the complete approve_task flow:
  * 1. Simulates & prepares the Soroban release invocation.
- * 2. Signs via Freighter OR automatically via Ephemeral Testnet keypair in Simulator/Mobile mode.
+ * 2. Signs via Varial Wallet OR automatically via Ephemeral Testnet keypair in Simulator/Mobile mode.
  * 3. Submits signed transaction to Soroban Testnet RPC.
  * 4. Polls for final transaction confirmation.
  *
@@ -1432,14 +1308,11 @@ const demoReleaseResult = async (label) => {
  * sent, and no release hash is invented). The contract's own "Task already approved" text often never
  * reaches the app, because release builds abort on panic.
  */
-/** Freighter/Varial installed and answering (freighter-api v6 returns { isConnected }, older versions a boolean). */
-export const isFreighterReady = async () => {
-  const r = await checkFreighterConnection();
-  return r === true || r?.isConnected === true;
-};
+/** The wallet extension is installed and answering. */
+export const isFreighterReady = checkFreighterConnection;
 
 // A practice wallet's key lives only in the browser that created it. Releasing from another browser (for
-// example Chrome after locking inside Messenger's in-app browser) used to fall through to Freighter, wait
+// example Chrome after locking inside Messenger's in-app browser) used to fall through to the wallet extension, wait
 // 30s and say "unlock Freighter", which phone testers can't act on (Nov 11, 2026 dry run).
 export const wrongBrowserReleaseMessage = (address) =>
   `This escrow was locked from practice wallet ${String(address || '').slice(0, 8)}…, which isn't in this browser. ` +
@@ -1510,8 +1383,8 @@ export const submitApproveTask = async (
       preparedTx.sign(ephemeralSigner.keypair);
       signedTx = preparedTx;
     } else {
-      // 2. Request user signature via Freighter
-      signedTx = await signXdrWithFreighter(preparedTx.toXDR(), effectiveClientAddress, { returnEnvelope: true });
+      // 2. Request user signature via the connected wallet
+      signedTx = await signXdrWithWallet(preparedTx.toXDR(), effectiveClientAddress, { returnEnvelope: true });
     }
 
     // 3-4. Submit and wait for confirmation. A release that is not confirmed yet must not mark the task
@@ -1544,7 +1417,7 @@ export const submitApproveTask = async (
 };
 
 /**
- * Shared Soroban operation preparation, signing (Freighter/Varial or Testnet practice wallet),
+ * Shared Soroban operation preparation, signing (Varial Wallet or Testnet practice wallet),
  * pre-send onSigned persistence hook, and confirmation polling used by Escrow v2 entrypoints.
  */
 export const signAndSubmitSorobanOperation = async (
@@ -1591,7 +1464,7 @@ export const signAndSubmitSorobanOperation = async (
       preparedTx.sign(ephemeralSigner.keypair);
       signedTx = preparedTx;
     } else {
-      signedTx = await signXdrWithFreighter(preparedTx.toXDR(), effectiveSigner, { returnEnvelope: true });
+      signedTx = await signXdrWithWallet(preparedTx.toXDR(), effectiveSigner, { returnEnvelope: true });
     }
 
     if (typeof onSigned === 'function') {

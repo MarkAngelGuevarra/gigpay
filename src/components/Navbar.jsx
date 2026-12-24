@@ -30,12 +30,15 @@ import {
   isSimulatorWallet,
   ensureEphemeralAccountFunded,
   buildExplorerAccountUrl,
+  isPracticeWalletNetwork,
   STELLAR_NETWORK_NAME,
-  STELLAR_NETWORK_PASSPHRASE,
 } from '../lib/stellar';
+import { networkLabel } from '../lib/wallet/walletNetwork';
 import VerificationLedgerModal from './VerificationLedgerModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { isPilotToolsEnabled } from '../lib/env';
+
+const NETWORK_LABEL = networkLabel(STELLAR_NETWORK_NAME);
 
 const Navbar = () => {
   const { user, signOut, publicKey, connectWallet, connectTesterWallet, switchRole, activeRole, isSimulationMode } = useAuth();
@@ -170,26 +173,10 @@ const Navbar = () => {
 
   const handleConnect = async () => {
     setError('');
-    const targetLabel = STELLAR_NETWORK_NAME === 'TESTNET' ? 'Stellar Testnet' : 'Stellar Local (Standalone)';
     try {
+      // Rejects when the wallet isn't on this build's network, so reaching the next line means it matches.
       const res = await connectWallet();
-      const connectedKey = typeof res === 'string' ? res : res?.publicKey;
-      const network = String(res?.network || '').trim();
-      const passphrase = String(res?.networkPassphrase || '').trim();
-      const upperNetwork = network.toUpperCase();
-      const isExpectedNetwork = passphrase
-        ? passphrase === STELLAR_NETWORK_PASSPHRASE
-        : (STELLAR_NETWORK_NAME === 'STANDALONE'
-            ? (upperNetwork.includes('STANDALONE') || upperNetwork.includes('LOCAL'))
-            : upperNetwork.includes('TESTNET'));
-
-      if ((network || passphrase) && !isExpectedNetwork) {
-        const msg = `Your Varial (formerly Freighter) wallet is on ${network || 'another network'}. Please switch it to ${targetLabel} in the wallet settings.`;
-        setError(msg);
-        addToast(msg, 'warning');
-      } else {
-        addToast(`Connected to ${targetLabel}: ${formatKey(connectedKey)}`, 'success');
-      }
+      addToast(`Connected to ${NETWORK_LABEL.full}: ${formatKey(res?.publicKey)}`, 'success');
     } catch (err) {
       if (err.message === 'WALLET_NOT_INSTALLED') {
         setShowOnboardingModal(true);
@@ -403,7 +390,7 @@ const Navbar = () => {
                     >
                       <span className="h-2 w-2 rounded-full bg-[var(--signal-money)]" />
                       <span className="text-[12.5px] font-medium text-[var(--text-muted)]">
-                        {STELLAR_NETWORK_NAME === 'TESTNET' ? 'Testnet' : 'Local'}
+                        {NETWORK_LABEL.short}
                       </span>
                       {formattedBalance && (
                         <span className="text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
@@ -424,7 +411,7 @@ const Navbar = () => {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[12.5px] font-medium text-[var(--text-muted)]">
-                            {STELLAR_NETWORK_NAME === 'TESTNET' ? 'Stellar Testnet' : 'Stellar Local'}
+                            Stellar {NETWORK_LABEL.short}
                           </span>
                           {isSimulatorWallet(publicKey) && (
                             <span className="gp-status gp-status--warn !py-0.5 !text-[11.5px]">
@@ -479,7 +466,7 @@ const Navbar = () => {
                             }}
                             className="gp-btn gp-btn-ghost w-full justify-between !px-2.5 text-[13px]"
                           >
-                            Connect Varial wallet
+                            Connect Varial Wallet
                             <Wallet size={13} />
                           </button>
                         </div>
@@ -588,7 +575,7 @@ const Navbar = () => {
               <div>
                 <h2 className="m-0 text-lg font-semibold text-[var(--text-primary)]">Connect a Stellar Wallet</h2>
                 <p className="m-0 text-[13px] text-[var(--text-muted)]">
-                  Five-second milestone settlement on {STELLAR_NETWORK_NAME === 'TESTNET' ? 'Stellar Testnet' : 'Stellar Local'}.
+                  Five-second milestone settlement on Stellar {NETWORK_LABEL.short}.
                 </p>
               </div>
             </div>
@@ -598,10 +585,10 @@ const Navbar = () => {
                 <Download size={18} className="mt-0.5 shrink-0 text-[var(--signal-money)]" />
                 <div>
                   <h4 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-                    1. Install Varial (formerly Freighter)
+                    1. Install Varial Wallet (formerly Freighter)
                   </h4>
                   <p className="mt-0.5 mb-0 text-[13px] text-[var(--text-muted)]">
-                    Install the Stellar browser wallet extension for Chrome, Edge, Firefox, or Brave, or use the built-in browser practice wallet below.
+                    Get the Stellar browser extension for Chrome, Edge, Firefox, or Brave, then refresh this page and connect again. Already have Freighter? Varial is its new name.
                   </p>
                 </div>
               </div>
@@ -613,7 +600,7 @@ const Navbar = () => {
                     2. Back up your recovery phrase
                   </h4>
                   <p className="mt-0.5 mb-0 text-[13px] text-[var(--text-muted)]">
-                    Store your 12-word recovery phrase offline when setting up an extension wallet.
+                    Store your recovery phrase offline when setting up an extension wallet. GigPay never asks for it.
                   </p>
                 </div>
               </div>
@@ -622,30 +609,32 @@ const Navbar = () => {
                 <Globe size={18} className="mt-0.5 shrink-0 text-[var(--signal-money)]" />
                 <div>
                   <h4 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-                    3. Switch network to {STELLAR_NETWORK_NAME}
+                    3. Switch network to {NETWORK_LABEL.short}
                   </h4>
                   <p className="mt-0.5 mb-0 text-[13px] text-[var(--text-muted)]">
-                    Open wallet settings and select {STELLAR_NETWORK_NAME}.
+                    GigPay only connects when Varial Wallet is on {NETWORK_LABEL.full}.
                   </p>
                 </div>
               </div>
             </div>
 
             <div className="mt-6 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  connectTesterWallet();
-                  setShowOnboardingModal(false);
-                  addToast(
-                    `Practice ${STELLAR_NETWORK_NAME === 'TESTNET' ? 'Testnet' : 'Local'} wallet created in this browser. Test XLM can take up to 30 seconds to arrive.`,
-                    'success'
-                  );
-                }}
-                className="gp-btn gp-btn-money gp-btn-lg w-full"
-              >
-                Use {STELLAR_NETWORK_NAME === 'TESTNET' ? 'Testnet' : 'Local'} practice wallet in this browser
-              </button>
+              {isPracticeWalletNetwork() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    connectTesterWallet();
+                    setShowOnboardingModal(false);
+                    addToast(
+                      `Practice ${NETWORK_LABEL.short} wallet created in this browser. Test XLM can take up to 30 seconds to arrive.`,
+                      'success'
+                    );
+                  }}
+                  className="gp-btn gp-btn-money gp-btn-lg w-full"
+                >
+                  Use {NETWORK_LABEL.short} practice wallet in this browser
+                </button>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <a
                   href="https://varialwallet.com/"
@@ -653,7 +642,7 @@ const Navbar = () => {
                   rel="noopener noreferrer"
                   className="gp-btn gp-btn-secondary w-full"
                 >
-                  Get Varial
+                  Get Varial Wallet
                   <ExternalLink size={14} />
                 </a>
                 <button

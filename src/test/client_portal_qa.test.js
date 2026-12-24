@@ -227,7 +227,7 @@ async function testSuite() {
     );
     assert.strictEqual(
       formatStellarError(new Error("User declined transaction")),
-      "Transaction signing was rejected in Varial (formerly Freighter)."
+      "Transaction signing was rejected in Varial Wallet (formerly Freighter)."
     );
     assert.strictEqual(
       formatStellarError(new Error("HostError: VM call trapped: UnreachableCodeReached")),
