@@ -25,6 +25,7 @@ import {
   isDemoWallet,
   isSimulatorWallet,
   ensureEphemeralAccountFunded,
+  practiceWalletFundingProblem,
   buildExplorerAccountUrl,
   isPracticeWalletNetwork,
   getStoredPracticeWalletAddress,
@@ -129,6 +130,7 @@ const Navbar = () => {
           if (isStale()) return;
           if (!funded && !after.active) {
             setBalance('Not funded yet, refresh in a minute');
+            addToast(practiceWalletFundingProblem(publicKey), 'warning');
             setIsLoadingBalance(false);
             return;
           }
@@ -142,7 +144,7 @@ const Navbar = () => {
       });
 
     return () => controller.abort();
-  }, [publicKey, user, user?.id, isSimulationMode, balanceRefreshTick]);
+  }, [publicKey, user, user?.id, isSimulationMode, balanceRefreshTick, addToast]);
 
   const completeSignOut = async (options) => {
     if (isSigningOut) return;

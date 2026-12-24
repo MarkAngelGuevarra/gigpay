@@ -38,5 +38,3 @@ enable_confirmations = false
 [realtime]
 enabled = true
 
-[functions.fund-practice-wallet]
-verify_jwt = true

@@ -91,22 +91,9 @@ BEGIN
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'Profile guard failed: user flipped role after registration'; END IF;
 
-  -- 2. Practice wallet pool RLS + vault secret access denied to authenticated role
-  blocked := false;
-  BEGIN
-    PERFORM * FROM public.practice_wallet_fundings;
-  EXCEPTION WHEN insufficient_privilege THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'Pool table readable by authenticated role'; END IF;
-
-  blocked := false;
-  BEGIN
-    PERFORM public.gigpay_testnet_pool_secret();
-  EXCEPTION WHEN insufficient_privilege THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'Vault secret function executable by authenticated role'; END IF;
+  -- 2. The practice wallet funding pool is gone: no table and no function that returns a server key
+  IF to_regclass('public.practice_wallet_fundings') IS NOT NULL THEN RAISE EXCEPTION 'Funding pool table still exists'; END IF;
+  IF to_regprocedure('public.gigpay_testnet_pool_secret()') IS NOT NULL THEN RAISE EXCEPTION 'Funding pool key function still exists'; END IF;
 
   -- 3. Task INSERT guards: freelancer cannot insert task
   blocked := false;

@@ -81,13 +81,18 @@ const requestFriendbotFunding = async (publicKey) => {
   }
 };
 
-// Backup funder for practice wallets when Friendbot is rate-limited: the app registers GigPay's
-// Testnet pool (Supabase Edge Function `fund-practice-wallet`, one top-up per signed-in account).
-// Kept as a hook so this module stays free of app/network wiring and the offline tests are unaffected.
-let practiceWalletFundingFallback = null;
-export const setPracticeWalletFundingFallback = (fn) => {
-  practiceWalletFundingFallback = typeof fn === 'function' ? fn : null;
-};
+// Practice wallets get test XLM from Friendbot only: no GigPay server holds a funding key (Sprint 2 D2).
+const FAUCET_TRIES = 2;
+const FAUCET_BUSY_WAIT_ATTEMPTS = 2;
+const PRACTICE_WALLET_SETTING_UP_MESSAGE =
+  'Your practice wallet is still being set up with free Testnet funds. Wait a few seconds, then try again. No money was moved.';
+export const FAUCET_BUSY_MESSAGE =
+  "Stellar's free test XLM faucet is busy. It limits how many wallets one Wi-Fi can create. Wait a minute and try again, or switch to mobile data. No money was moved.";
+const walletsRefusedByFaucet = new Set();
+
+/** Why this practice wallet has no test XLM yet, in words the person can act on. */
+export const practiceWalletFundingProblem = (publicKey) =>
+  walletsRefusedByFaucet.has(publicKey) ? FAUCET_BUSY_MESSAGE : PRACTICE_WALLET_SETTING_UP_MESSAGE;
 
 const waitForAccount = async (publicKey, attempts, delayMs) => {
   for (let i = 0; i < attempts; i++) {
@@ -98,10 +103,9 @@ const waitForAccount = async (publicKey, attempts, delayMs) => {
 };
 
 /**
- * Makes sure a simulator wallet exists on Testnet before it signs. Covers a fresh wallet whose
- * Friendbot request is still settling and a stored wallet whose first funding attempt failed;
- * if Friendbot can't fund it, falls back to the GigPay Testnet pool.
- * Returns false if the account still is not visible on Horizon after the retries.
+ * Makes sure a practice wallet exists on Testnet before it signs. Covers a fresh wallet whose Friendbot request is
+ * still settling and a stored wallet whose first funding attempt failed. If Friendbot refuses, it is asked once more.
+ * Returns false if the account still is not visible on Horizon; practiceWalletFundingProblem() then says why.
  */
 const inflightFundingByKey = new Map();
 
@@ -113,19 +117,18 @@ export const ensureEphemeralAccountFunded = async (publicKey, { attempts = 5, de
   const run = (async () => {
     const first = await getAccountBalance(publicKey);
     if (first.active) return true;
-    // Horizon can't be reached, so we can't tell whether the wallet is funded. Don't spend the funding pool on a
-    // guess; let the signing step proceed through Soroban RPC, which fails clearly if the account is missing.
+    // Horizon can't be reached, so we can't tell whether the wallet is funded. Let the signing step proceed through
+    // Soroban RPC, which fails clearly if the account is missing.
     if (first.unknown) return true;
-    const friendbotAccepted = await requestFriendbotFunding(publicKey);
-    // Friendbot refused: go to the pool right away. Friendbot accepted: give Horizon a moment first.
-    if (friendbotAccepted && (await waitForAccount(publicKey, attempts, delayMs))) return true;
-    if (!practiceWalletFundingFallback) return friendbotAccepted ? false : waitForAccount(publicKey, attempts, delayMs);
-    try {
-      await practiceWalletFundingFallback(publicKey);
-    } catch (err) {
-      console.warn("[GigPay pool] Practice wallet fallback notice:", err?.message || err);
+    for (let i = 0; i < FAUCET_TRIES; i++) {
+      const accepted = await requestFriendbotFunding(publicKey);
+      if (accepted) walletsRefusedByFaucet.delete(publicKey);
+      else walletsRefusedByFaucet.add(publicKey);
+      // Refused: look briefly anyway, because the request made when the wallet was created may still land.
+      if (await waitForAccount(publicKey, accepted ? attempts : Math.min(attempts, FAUCET_BUSY_WAIT_ATTEMPTS), delayMs)) return true;
+      if (accepted) return false;
     }
-    return waitForAccount(publicKey, attempts, delayMs);
+    return false;
   })().finally(() => {
     inflightFundingByKey.delete(publicKey);
   });
@@ -868,7 +871,7 @@ export const formatStellarError = (error) => {
     return "This payment was already released to the freelancer. No new payment was sent.";
   }
   if (error?.name === 'NotFoundError' || msg === 'Not Found' || msg.includes('status code 404')) {
-    return "Your practice wallet is still being set up with free Testnet funds. Wait a few seconds, then try again. No money was moved.";
+    return PRACTICE_WALLET_SETTING_UP_MESSAGE;
   }
   if (msg.includes("HostError") || msg.includes("UnreachableCodeReached")) {
     // Never tell people to lock funds again: the cause may be the contract's capacity, not their task.
@@ -1155,7 +1158,7 @@ export const submitFundTask = async ({
   }
 
   if (ephemeralSigner && !(await ensureEphemeralAccountFunded(effectiveClientAddress))) {
-    throw new Error(formatStellarError({ name: 'NotFoundError', message: 'Not Found' }));
+    throw new Error(practiceWalletFundingProblem(effectiveClientAddress));
   }
 
   if (isOfflineDemo) {
@@ -1583,7 +1586,7 @@ export const signAndSubmitSorobanOperation = async (
   }
 
   if (ephemeralSigner && !(await ensureEphemeralAccountFunded(effectiveSigner))) {
-    throw new Error(formatStellarError({ name: 'NotFoundError', message: 'Not Found' }));
+    throw new Error(practiceWalletFundingProblem(effectiveSigner));
   }
 
   try {

@@ -263,7 +263,7 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
     const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
 
     expect(configToml).toContain('project_id = "gigpay"');
-    expect(configToml).toContain('[functions.fund-practice-wallet]');
+    expect(configToml).not.toContain('[functions.');
     expect(configToml).toContain('enable_confirmations = false');
     expect(configToml).toContain('enabled = true');
 
@@ -272,7 +272,7 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
     const guardSql = fs.readFileSync(path.join(migrationsDir, '20261105023600_guard_task_updates_and_harden_auth_functions.sql'), 'utf8');
     const poolSql = fs.readFileSync(path.join(migrationsDir, '20261105120000_practice_wallet_funding_pool.sql'), 'utf8');
     const hardeningSql = fs.readFileSync(path.join(migrationsDir, '20261119000000_harden_task_guards_and_constraints.sql'), 'utf8');
-    const edgeFn = fs.readFileSync(path.join(repoRoot, 'supabase/functions/fund-practice-wallet/index.ts'), 'utf8');
+    const poolRemovalSql = fs.readFileSync(path.join(migrationsDir, '20261224090000_remove_practice_wallet_funding_pool.sql'), 'utf8');
 
     expect(baselineSql).toContain('create table if not exists public.profiles');
     expect(baselineSql).toContain('create table if not exists public.tasks');
@@ -290,10 +290,10 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
     expect(hardeningSql).toContain('enforce_task_update');
     expect(hardeningSql).toContain('^https://');
     expect(hardeningSql).toContain("p.role = 'client'");
-    expect(edgeFn).toContain('STELLAR_HORIZON_URL');
-    expect(edgeFn).toContain('STELLAR_NETWORK_PASSPHRASE');
-    expect(edgeFn).toContain('STELLAR_NETWORK');
-    expect(edgeFn).toContain('Networks.PUBLIC');
-    expect(edgeFn).toContain('Networks.TESTNET');
+    // The funding pool is created by one old migration and fully removed by a later one.
+    expect(poolRemovalSql).toContain('drop function if exists public.gigpay_testnet_pool_secret()');
+    expect(poolRemovalSql).toContain("delete from vault.secrets where name = 'gigpay_testnet_pool_secret'");
+    expect(poolRemovalSql).toContain('drop table if exists public.practice_wallet_fundings');
+    expect(schemaSql).not.toMatch(/practice_wallet_fundings|gigpay_testnet_pool_secret/);
   });
 });

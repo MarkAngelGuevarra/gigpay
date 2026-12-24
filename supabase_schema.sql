@@ -389,29 +389,7 @@ exception when duplicate_object then
   null;
 end $$;
 
--- 3. Service-role practice wallet funding ledger & Vault pool helper
-create table if not exists public.practice_wallet_fundings (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  address text not null unique check (address ~ '^G[A-Z2-7]{55}$'),
-  tx_hash text,
-  amount_xlm numeric not null,
-  created_at timestamptz not null default now()
-);
-alter table public.practice_wallet_fundings enable row level security;
-revoke all on public.practice_wallet_fundings from anon, authenticated;
-
-create or replace function public.gigpay_testnet_pool_secret()
-returns text
-language sql
-security definer
-set search_path = ''
-as $$
-  select decrypted_secret from vault.decrypted_secrets where name = 'gigpay_testnet_pool_secret' limit 1;
-$$;
-revoke all on function public.gigpay_testnet_pool_secret() from public, anon, authenticated;
-grant execute on function public.gigpay_testnet_pool_secret() to service_role;
-
--- 4. Public verification ledger note
+-- 3. Public verification ledger note
 -- The ledger is generated from Stellar Testnet itself (scripts/index_escrows.mjs -> EVIDENCE_TABLE.md and
 -- src/data/onchainEscrows.json), never typed in. An earlier version of this file created a
 -- public.verification_ledger table with anonymous insert/update policies and seeded it with rows that mixed

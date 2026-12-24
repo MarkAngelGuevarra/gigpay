@@ -79,7 +79,7 @@ Also:
 | Wallet and contract calls | `src/lib/stellar.js` |
 | Task state, sync, release flow | `src/context/TaskContext.jsx`, `src/lib/taskLifecycle.js` |
 | Client and freelancer screens | `src/pages/ClientDashboard.jsx`, `src/pages/FreelancerDashboard.jsx` |
-| Sign-in and practice wallet | `src/context/AuthContext.jsx`, `supabase/functions/fund-practice-wallet` |
+| Sign-in and practice wallet | `src/context/AuthContext.jsx`, `src/lib/practiceWalletBackup.js`, `src/components/PracticeWalletModal.jsx` |
 | Public ledger and CSV | `src/components/VerificationLedgerModal.jsx`, `src/lib/ledgerIntegrity.js` |
 | On-chain indexer | `scripts/index_escrows.mjs`, `src/data/onchainEscrows.json` |
 | Tests | `test/*.test.js` |

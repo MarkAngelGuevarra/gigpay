@@ -53,7 +53,7 @@ export const TEAM_DEVICE_PRACTICE_WALLETS = [
   'GCH55YFPYVU5AP2QOD745DYNB6DEHIETGZ6KBCK23PSULW3VCHTGDXX4',
   'GAULCTEAA3ZI6ZLGSR7D6LSFNUEUI2OTXYIYI7OOBAJSIQPDC4FRSGZQ',
   'GBFFD56DWEJMDS47PVWQR5ZH7OD2RG7NRKSCPZPNHHZEFAOH4ARIVILW',
-  // Testnet funding pool used when Friendbot rate-limits (supabase/functions/fund-practice-wallet).
+  // Team Testnet funding account. It created practice wallets until Sprint 2 D2 removed it; it stays a team wallet.
   'GAG74N2WUFBRSUP5JXQGGNZYO7VH73C72CZ3JTNEJDPICLWM7MNODYPZ'
 ];
 

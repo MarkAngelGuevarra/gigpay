@@ -15,6 +15,9 @@ import {
   sorobanServer,
   parseXlmToStroops,
   requireWalletAfterRemoval,
+  ensureEphemeralAccountFunded,
+  isSimulatorWallet,
+  practiceWalletFundingProblem,
   validateEscrowParties,
   checkBalanceSufficiency,
   checkFreelancerPayoutAccount,
@@ -626,7 +629,12 @@ export const submitV2FundTask = async (
     const payoutCheck = await checkPayout(payoutAddress);
     if (!payoutCheck.ok) throw new Error(payoutCheck.error);
     payoutWarning = payoutCheck.warning || null;
-    const balanceCheck = await checkBalance(clientAddress, amount);
+    let balanceCheck = await checkBalance(clientAddress, amount);
+    if (!balanceCheck.sufficient && isSimulatorWallet(clientAddress)) {
+      // The free faucet may not have funded this practice wallet yet: ask it again, and say so if it is still busy.
+      if (!(await ensureEphemeralAccountFunded(clientAddress))) throw new Error(practiceWalletFundingProblem(clientAddress));
+      balanceCheck = await checkBalance(clientAddress, amount);
+    }
     if (!balanceCheck.sufficient) throw new Error(balanceCheck.error);
   }
 
