@@ -72,6 +72,13 @@ export const V2_UI_QA_WALLETS = [
   'GC4DYP3Y7OM7QOYYBDA6OIDUIE5CK7N2A6DDKWSAD3NI5WPS6QUOC42Z', // v2-ui-qa-freelancer
 ];
 
+// Founder's own xBull and Albedo accounts for the Sprint 2 D2 wallet payments (one Testnet payment per wallet
+// app; Varial uses FOUNDER_WALLET): never count as users.
+export const D2_WALLET_PAYMENT_WALLETS = [
+  'GD2DDEO7634JVHRQMY46EEMLKI2U45IHVC3ANW354LM5FRE6HDYEECQ2', // Albedo
+  'GCII4SEKQTTJGVP7TRYYJ2ACLTISVX3RDDKPLFBID6UAFQ73BG4U5LAL', // xBull
+];
+
 export const TEAM_WALLETS = new Set([
   DEFAULT_FREELANCER_TESTNET_ADDRESS,
   DEMO_FREELANCER_KEY,
@@ -81,6 +88,7 @@ export const TEAM_WALLETS = new Set([
   ...TEAM_DEVICE_PRACTICE_WALLETS,
   ...V2_TEAM_TEST_WALLETS,
   ...V2_UI_QA_WALLETS,
+  ...D2_WALLET_PAYMENT_WALLETS,
 ]);
 
 // Eight wallets created by Friendbot within 25 seconds on 2026-11-03 23:45 UTC, then used by a script
