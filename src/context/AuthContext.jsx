@@ -2,15 +2,21 @@ import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { clearInvitePayout } from '../lib/invite';
 import { forgetActiveWallet } from '../lib/wallet/walletRegistry';
-import { connectWallet as connectWalletExtension, DEMO_PUBLIC_KEY, DEMO_FREELANCER_KEY, createEphemeralTestnetWallet, checkFreighterConnection, isDemoWallet, provisionSimulatorWallet, setPracticeWalletFundingFallback, setPracticeWalletOwner, isSimulatorWallet, STELLAR_NETWORK_NAME } from '../lib/stellar';
-
-// Friendbot rate-limits by IP, so a room of testers on one Wi-Fi can't all be funded by it. GigPay's
-// Testnet pool (Edge Function `fund-practice-wallet`) tops up a signed-in tester's practice wallet once.
-setPracticeWalletFundingFallback(async (address) => {
-  const { data, error } = await supabase.functions.invoke('fund-practice-wallet', { body: { address } });
-  if (error) throw error;
-  return data;
-});
+import {
+  connectWallet as connectWalletExtension,
+  DEMO_PUBLIC_KEY,
+  DEMO_FREELANCER_KEY,
+  checkFreighterConnection,
+  deletePracticeWallet,
+  isDemoWallet,
+  isPracticeWalletRemoved,
+  isSimulatorWallet,
+  practiceWalletStorageKey,
+  provisionSimulatorWallet,
+  restorePracticeWallet,
+  setPracticeWalletOwner,
+  STELLAR_NETWORK_NAME,
+} from '../lib/stellar';
 
 const AuthContext = createContext();
 
@@ -26,7 +32,11 @@ const isNetworkOrOfflineError = (err) => {
 // The shared DEMO keys are placeholders (DEMO_FREELANCER_KEY is the team's own Testnet wallet), so
 // activity under them can never count as a real tester's. Wherever the app would hand a tester a demo
 // key, give them this browser's own practice wallet instead (Testnet only; falls back to the demo key).
-const upgradeDemoKey = (key) => (key && isDemoWallet(key) ? (provisionSimulatorWallet() || key) : key);
+// Someone who removed their practice wallet gets no wallet at all until they choose one.
+const upgradeDemoKey = (key) => {
+  if (!key || !isDemoWallet(key)) return key;
+  return provisionSimulatorWallet() || (isPracticeWalletRemoved() ? null : key);
+};
 
 const clearStoredSessionCaches = ({ preserveInvite = false } = {}) => {
   try {
@@ -154,6 +164,11 @@ export const AuthProvider = ({ children }) => {
     return null;
   });
 
+  const publicKeyRef = useRef(publicKey);
+  useEffect(() => {
+    publicKeyRef.current = publicKey;
+  }, [publicKey]);
+
   const setPublicKey = (key, options) => applySessionPublicKey(setRawPublicKey, key, options);
   const rehydrateWalletForSession = (sessionUser) => rehydrateSessionWallet(sessionUser, setRawPublicKey);
 
@@ -175,6 +190,21 @@ export const AuthProvider = ({ children }) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
+
+  // The practice wallet was deleted, restored or replaced in another tab: follow it, so this tab never offers to sign
+  // with a key that is gone. A connected wallet (Varial, xBull, Albedo) is left alone.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onStorage = (event) => {
+      if (event.key !== practiceWalletStorageKey()) return;
+      const current = publicKeyRef.current;
+      if (current && current !== event.oldValue) return;
+      if (!current && !event.newValue) return;
+      setRawPublicKey(event.newValue || null);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -318,7 +348,10 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const signOut = async () => {
+  // clearPracticeWallet removes this account's practice wallet key from the browser. Only the Sign Out button passes it,
+  // after its backup warning: a session that ends by itself must never delete a key nobody was warned about.
+  const signOut = async ({ clearPracticeWallet = false } = {}) => {
+    if (clearPracticeWallet) deletePracticeWallet();
     sessionOverrideRef.current = true;
     setUser(null);
     setDbRole(null);
@@ -380,7 +413,12 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const connectTesterWallet = (roleOverride) => {
+  // startNew: the person asked for a new practice wallet. Without it, someone who removed theirs stays without one.
+  const connectTesterWallet = (roleOverride, { startNew = false } = {}) => {
+    if (user && !isSimulationUser(user)) {
+      if (startNew) provisionSimulatorWallet({ startNew: true });
+      else if (isPracticeWalletRemoved()) return { publicKey: null, network: STELLAR_NETWORK_NAME };
+    }
     const effectiveRole = roleOverride || user?.user_metadata?.role || 'client';
     const demoKey = effectiveRole === 'freelancer' ? DEMO_FREELANCER_KEY : DEMO_PUBLIC_KEY;
     const allowUpgrade = !!user && !isSimulationUser(user);
@@ -395,28 +433,25 @@ export const AuthProvider = ({ children }) => {
     return { publicKey: resolved || demoKey, network: STELLAR_NETWORK_NAME };
   };
 
-  const connectEphemeralWallet = async () => {
-    if (!user) {
-      throw new Error('Sign in before creating a practice wallet.');
-    }
-    if (isSimulationUser(user)) {
-      return connectTesterWallet();
-    }
+  /** Deletes this account's practice wallet from this browser. A connected wallet stays connected. */
+  const removePracticeWallet = () => {
+    const wasInUse = isSimulatorWallet(publicKey);
+    deletePracticeWallet();
+    if (wasInUse) disconnectWallet();
+  };
+
+  /** Restores a practice wallet from its backup file and starts using it. Returns its address. */
+  const restorePracticeWalletFromBackup = async (text, password) => {
+    const address = await restorePracticeWallet(text, password);
+    forgetActiveWallet();
+    setPublicKey(address);
     try {
-      setPracticeWalletOwner(user.id);
-      const res = await createEphemeralTestnetWallet();
-      setPublicKey(res.publicKey);
-      try {
-        localStorage.setItem('gigpay_wallet_public_key', res.publicKey);
-        localStorage.setItem('gigpay_wallet_owner_id', user.id);
-      } catch (err) {
-        console.warn("[AuthContext] Could not cache ephemeral wallet key:", err);
-      }
-      return res;
+      localStorage.setItem('gigpay_wallet_public_key', address);
+      if (user?.id) localStorage.setItem('gigpay_wallet_owner_id', user.id);
     } catch (err) {
-      console.warn("Ephemeral connect notice:", err);
-      return connectTesterWallet();
+      console.warn("[AuthContext] Could not cache wallet public key:", err);
     }
+    return address;
   };
 
   const switchRole = (roleOverride) => {
@@ -541,7 +576,8 @@ export const AuthProvider = ({ children }) => {
       connectWallet, 
       disconnectWallet,
       connectTesterWallet,
-      connectEphemeralWallet,
+      removePracticeWallet,
+      restorePracticeWalletFromBackup,
       switchRole,
       ensureDbRole,
       loginSimulationMode,

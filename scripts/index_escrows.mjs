@@ -54,7 +54,7 @@ const TEAM = {
   // Founder's evening test after Demo Day (escrow #78, Nov 19, 2026): team testing, not users.
   GAULCTEAA3ZI6ZLGSR7D6LSFNUEUI2OTXYIYI7OOBAJSIQPDC4FRSGZQ: 'team evening test (client)',
   GBFFD56DWEJMDS47PVWQR5ZH7OD2RG7NRKSCPZPNHHZEFAOH4ARIVILW: 'team evening test (freelancer)',
-  // Testnet funding pool (fund-practice-wallet Edge Function). It only creates practice wallets.
+  // Team Testnet funding account. It only created practice wallets, until Sprint 2 D2 removed it.
   GAG74N2WUFBRSUP5JXQGGNZYO7VH73C72CZ3JTNEJDPICLWM7MNODYPZ: 'team Testnet funding pool',
   // Sprint 2 Escrow v2 team Testnet verification wallets (deployments/testnet-v2.json).
   GBXOO63AF47UA2F5KFVV5UTQHUEMTMWBTW6ZZNDYVDXBF7YQTXB6H7KS: 'team Escrow v2 deployer',

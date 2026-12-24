@@ -16,7 +16,7 @@ const ROW_CLASS = 'gp-btn gp-btn-secondary !h-auto w-full !justify-between !px-3
  * The list of wallets people can connect. Opening it loads the xBull and Albedo modules, so that choosing one can
  * open its window straight from the click; browsers block windows that open any later. Mount it only while it is open.
  */
-const WalletConnectModal = ({ networkName, onConnect, onUsePractice = null, onClose }) => {
+const WalletConnectModal = ({ networkName, onConnect, onUsePractice = null, hasPracticeWallet = false, onRestorePractice = null, onClose }) => {
   const [busyId, setBusyId] = useState(null);
   const [notice, setNotice] = useState(null);
 
@@ -93,9 +93,18 @@ const WalletConnectModal = ({ networkName, onConnect, onUsePractice = null, onCl
             <>
               <div className="mt-2 text-[12.5px] text-[var(--text-muted)]">No wallet yet?</div>
               <button type="button" disabled={busyId !== null} onClick={onUsePractice} className={ROW_CLASS}>
-                <RowText label="Practice wallet" detail={`Kept in this browser, free test XLM on ${networkName}`} />
+                <RowText
+                  label={hasPracticeWallet ? 'Practice wallet' : 'New practice wallet'}
+                  detail={hasPracticeWallet ? 'Use the one already in this browser' : `Kept in this browser, free test XLM on ${networkName}`}
+                />
                 <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-[var(--text-muted)]" />
               </button>
+              {onRestorePractice && (
+                <button type="button" disabled={busyId !== null} onClick={onRestorePractice} className={ROW_CLASS}>
+                  <RowText label="Restore from a backup" detail="Bring your practice wallet back from its backup file" />
+                  <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-[var(--text-muted)]" />
+                </button>
+              )}
             </>
           )}
         </div>

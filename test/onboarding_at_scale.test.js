@@ -3,13 +3,12 @@
  *
  *  - Invite links (/client?pay=G...) replace copy-pasting a 56-character address, and must never
  *    pre-fill a malformed, demo or team address.
- *  - When Friendbot refuses (it rate-limits by IP, so a classroom on one Wi-Fi hits it), a practice
- *    wallet is funded by the GigPay Testnet pool instead of being left empty.
+ *  - When Friendbot refuses (it rate-limits by IP, so a classroom on one Wi-Fi hits it), the app asks once
+ *    more, then says what to do. No GigPay server funds wallets.
  *
- * Offline: Friendbot, Horizon and the pool are stubbed. Command: node test/onboarding_at_scale.test.js
+ * Offline: Friendbot and Horizon are stubbed. Command: node test/onboarding_at_scale.test.js
  */
 import assert from 'node:assert';
-import fs from 'node:fs';
 
 class MemoryStorage {
   constructor() { this.m = new Map(); }
@@ -58,14 +57,15 @@ await test('Invite older than 24h is ignored', () => {
 
 // Stub the network: Horizon says the account exists only after "funded" is set.
 const realFetch = globalThis.fetch;
-const stubNetwork = ({ friendbotStatus }) => {
+const stubNetwork = ({ friendbot, settles = true }) => {
   const state = { funded: false, friendbotCalls: 0 };
   globalThis.fetch = async (url) => {
     const u = String(url);
     if (u.includes('friendbot.stellar.org')) {
+      const status = friendbot[Math.min(state.friendbotCalls, friendbot.length - 1)];
       state.friendbotCalls++;
-      if (friendbotStatus === 200) state.funded = true;
-      return new Response('{}', { status: friendbotStatus });
+      if (status === 200 && settles) state.funded = true;
+      return new Response('{}', { status });
     }
     if (u.includes('/accounts/')) {
       return state.funded
@@ -77,45 +77,38 @@ const stubNetwork = ({ friendbotStatus }) => {
   return state;
 };
 
-await test('Friendbot rate-limited: the GigPay pool funds the practice wallet', async () => {
-  const net = stubNetwork({ friendbotStatus: 429 });
-  let poolCalls = 0;
-  stellar.setPracticeWalletFundingFallback(async () => { poolCalls++; net.funded = true; return { status: 'funded' }; });
-  const ok = await stellar.ensureEphemeralAccountFunded(Keypair.random().publicKey(), { attempts: 2, delayMs: 10 });
-  assert.strictEqual(ok, true);
+const fund = (address) => stellar.ensureEphemeralAccountFunded(address, { attempts: 2, delayMs: 10 });
+
+await test('Friendbot works: it is asked once', async () => {
+  const net = stubNetwork({ friendbot: [200] });
+  assert.strictEqual(await fund(Keypair.random().publicKey()), true);
   assert.strictEqual(net.friendbotCalls, 1);
-  assert.strictEqual(poolCalls, 1, 'pool must be asked exactly once');
 });
 
-await test('Friendbot works: the pool is never touched', async () => {
-  const net = stubNetwork({ friendbotStatus: 200 });
-  let poolCalls = 0;
-  stellar.setPracticeWalletFundingFallback(async () => { poolCalls++; });
-  const ok = await stellar.ensureEphemeralAccountFunded(Keypair.random().publicKey(), { attempts: 2, delayMs: 10 });
-  assert.strictEqual(ok, true);
+await test('Friendbot busy at first: asked once more, and the wallet is funded', async () => {
+  const net = stubNetwork({ friendbot: [429, 200] });
+  assert.strictEqual(await fund(Keypair.random().publicKey()), true);
+  assert.strictEqual(net.friendbotCalls, 2);
+});
+
+await test('Friendbot stays busy: reports not funded and says what to do', async () => {
+  const net = stubNetwork({ friendbot: [429] });
+  const address = Keypair.random().publicKey();
+  assert.strictEqual(await fund(address), false);
+  assert.strictEqual(net.friendbotCalls, 2, 'one retry, never a flood of requests');
+  const message = stellar.practiceWalletFundingProblem(address);
+  assert.match(message, /faucet is busy.*Wi-Fi.*Wait a minute.*mobile data.*No money was moved/);
+  assert.strictEqual(stellar.formatStellarError(new Error(message)), message, 'the screen must show it unchanged');
+});
+
+await test('Friendbot accepted but Stellar is slow: asks to wait, without blaming the Wi-Fi', async () => {
+  const net = stubNetwork({ friendbot: [200], settles: false });
+  const address = Keypair.random().publicKey();
+  assert.strictEqual(await fund(address), false);
   assert.strictEqual(net.friendbotCalls, 1);
-  assert.strictEqual(poolCalls, 0);
-});
-
-await test('Pool also fails: reports not funded instead of pretending', async () => {
-  stubNetwork({ friendbotStatus: 429 });
-  stellar.setPracticeWalletFundingFallback(async () => { throw new Error('pool down'); });
-  const ok = await stellar.ensureEphemeralAccountFunded(Keypair.random().publicKey(), { attempts: 2, delayMs: 10 });
-  assert.strictEqual(ok, false);
-});
-
-await test('Pool function keeps its key server-side and limits one top-up per account', () => {
-  const indexSrc = fs.readFileSync(new URL('../supabase/functions/fund-practice-wallet/index.ts', import.meta.url), 'utf8');
-  const handlerSrc = fs.readFileSync(new URL('../supabase/functions/fund-practice-wallet/handler.ts', import.meta.url), 'utf8');
-  const combined = `${indexSrc}\n${handlerSrc}`;
-  assert.ok(!/\bS[A-Z2-7]{55}\b/.test(combined), 'no secret key may be committed in the function source');
-  assert.ok(indexSrc.includes('gigpay_testnet_pool_secret'), 'secret must come from Vault');
-  assert.ok(indexSrc.includes('practice_wallet_fundings'), 'one-top-up ledger must be used');
-  assert.ok(indexSrc.includes('Networks.TESTNET'), 'pool must preserve Testnet support');
-  assert.ok(handlerSrc.includes('tx_bad_seq'), 'handler retries concurrent sequence collisions');
+  assert.match(stellar.practiceWalletFundingProblem(address), /still being set up/);
 });
 
 globalThis.fetch = realFetch;
-stellar.setPracticeWalletFundingFallback(null);
 console.log(`\n  Onboarding at scale: ${passed}/${passed + failed} passed\n`);
 if (failed > 0) process.exit(1);

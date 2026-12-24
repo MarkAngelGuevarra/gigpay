@@ -195,17 +195,23 @@ describe('Wallet list', () => {
     const { onConnect, onUsePractice, onClose } = await renderList();
     fireEvent.click(screen.getByRole('button', { name: /^Albedo/ }));
     expect(onConnect).toHaveBeenCalledWith(expect.objectContaining({ id: 'albedo' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Practice wallet/ })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: /^Practice wallet/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^New practice wallet/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /^New practice wallet/ }));
     expect(onUsePractice).toHaveBeenCalled();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('offers the practice wallet this browser already holds instead of a new one', async () => {
+    await renderList({ hasPracticeWallet: true });
+    expect(screen.getByRole('button', { name: /^Practice wallet/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^New practice wallet/ })).not.toBeInTheDocument();
+  });
+
   it('hides the practice wallet where it is not allowed (Mainnet)', async () => {
-    await renderList({ onUsePractice: null });
+    await renderList({ onUsePractice: null, onRestorePractice: vi.fn() });
     expect(screen.getByRole('button', { name: /^Varial Wallet/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Practice wallet/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /practice wallet|restore/i })).not.toBeInTheDocument();
   });
 
   it('shows what went wrong in the list, with an install link when the wallet is missing', async () => {

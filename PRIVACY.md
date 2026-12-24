@@ -1,13 +1,13 @@
 # GigPay Pilot — Privacy Notice
 
-_Last updated: November 18, 2026_
+_Last updated: December 24, 2026_
 
 GigPay is a pilot running on **Stellar Testnet** as part of the Stellar Philippines Instawards program. Testnet XLM is practice money with no cash value. This notice explains what the pilot collects and why, in line with the Philippine Data Privacy Act of 2012 (RA 10173).
 
 ## What we collect
 - **Account:** your email address and the role you choose (client or freelancer). Your password is handled by our authentication provider (Supabase) and is never visible to us.
 - **Pilot activity:** the tasks you create or accept, proof-of-work links you submit, and dispute notes.
-- **Wallet:** your Stellar Testnet wallet address. A practice wallet is created in your browser; its key stays in that browser.
+- **Wallet:** your Stellar Testnet wallet address. A practice wallet is created in your browser, and its secret key stays there until you sign out, delete the wallet or clear your browser data. If you download a backup, the file is locked with a password only you know. We never receive the key, the password or the file.
 - **Page visits:** anonymous page-view counts (such as page URL, country, and device type, without cookies or personal identifiers) recorded via Vercel Web Analytics.
 - **Feedback:** anything you choose to tell us in the tester form or by email.
 

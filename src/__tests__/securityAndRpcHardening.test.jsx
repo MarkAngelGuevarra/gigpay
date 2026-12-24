@@ -174,7 +174,7 @@ describe('Phase 2 Slice 3: URL validation, stroop precision, single-sim RPC, tim
     );
     expect(earnings).toEqual({ total: 20, count: 2 });
 
-    const secretLike = 'SCZANGBA5YHTNYVVV4C3U252E2B6P6F5T3U6MM63WBSBZATAQI3EBTQ4';
+    const secretLike = StellarSdk.Keypair.random().secret();
     const desc = describeDispute({
       status: 'Disputed',
       disputed_at: '2026-11-18T10:00:00Z',

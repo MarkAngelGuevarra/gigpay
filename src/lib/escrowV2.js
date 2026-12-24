@@ -14,6 +14,10 @@ import {
   NETWORK_RPC_TIMEOUT_MS,
   sorobanServer,
   parseXlmToStroops,
+  requireWalletAfterRemoval,
+  ensureEphemeralAccountFunded,
+  isSimulatorWallet,
+  practiceWalletFundingProblem,
   validateEscrowParties,
   checkBalanceSufficiency,
   checkFreelancerPayoutAccount,
@@ -604,6 +608,7 @@ export const submitV2FundTask = async (
   // Stellar, so there are no network checks and a blank payout uses the demo freelancer key, as on v1.
   // A real escrow never falls back to it: it needs the freelancer's own address.
   const simulationOnly = isV2SimulationOnly(offlineDemo);
+  if (!simulationOnly) requireWalletAfterRemoval(clientAddress);
   const requestedPayout = typeof freelancerAddress === 'string' ? freelancerAddress.trim() : '';
   const payoutAddress = requestedPayout || (simulationOnly ? DEMO_FREELANCER_KEY : '');
   if (!simulationOnly || requestedPayout) {
@@ -624,7 +629,12 @@ export const submitV2FundTask = async (
     const payoutCheck = await checkPayout(payoutAddress);
     if (!payoutCheck.ok) throw new Error(payoutCheck.error);
     payoutWarning = payoutCheck.warning || null;
-    const balanceCheck = await checkBalance(clientAddress, amount);
+    let balanceCheck = await checkBalance(clientAddress, amount);
+    if (!balanceCheck.sufficient && isSimulatorWallet(clientAddress)) {
+      // The free faucet may not have funded this practice wallet yet: ask it again, and say so if it is still busy.
+      if (!(await ensureEphemeralAccountFunded(clientAddress))) throw new Error(practiceWalletFundingProblem(clientAddress));
+      balanceCheck = await checkBalance(clientAddress, amount);
+    }
     if (!balanceCheck.sufficient) throw new Error(balanceCheck.error);
   }
 
