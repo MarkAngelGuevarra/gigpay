@@ -35,10 +35,12 @@ Then fill in the 2-minute tester form: **https://forms.gle/oLGjJRcxg5LZ5bC96** �
 ### Avoid these mistakes
 | Problem | Why it happens | Fix |
 |:---|:---|:---|
-| Client can't release later | The practice wallet lives in the browser that funded the task | Release from the **same phone and browser**. Don't use incognito/private mode and don't clear browser data mid-test. |
+| Client can't release later | The practice wallet lives in the browser that funded the task | Release from the **same phone and browser**. Don't use incognito/private mode, don't clear browser data and don't sign out mid-test. To use another phone or browser, back up the wallet first (wallet menu → **Back up, restore or delete**) and restore the file there. |
 | "Reserved: pays another freelancer" | The task pays someone else's address | Ask your client to create a task with **your** payout address. |
 | "You cannot pay your own address" | Both roles in one browser | Use two devices, one per person. |
 | Balance shows 0 right after sign-up | Testnet top-up still settling | Wait 30 seconds and refresh. |
+| "Stellar's free test XLM faucet is busy" | Many people on the same Wi-Fi created wallets | Wait a minute and refresh, or switch to mobile data. |
+| The practice wallet is gone after signing out | Signing out clears its key from the browser | Sign in, open **Connect Wallet → Restore from a backup**, and choose your backup file. Without a backup, start a new practice wallet. |
 | Using the shared demo accounts | They are for grant reviewers | Activity on shared accounts is a demo and isn't counted. Sign up with your own email. |
 
 ---
@@ -52,6 +54,6 @@ On-chain counts follow [METRICS.md](METRICS.md): an escrow counts only when **bo
 - **Contract lifetime:** `node scripts/extend_contract_ttl.mjs` shows how many days are left; Mark runs it with `--submit` when it is under 30. (If storage lapses, every fund and release fails until it is restored.)
 - **Never create wallets or escrows by script** to raise a count, and never ask anyone to "just click through" without really testing.
 - `npm test` runs offline. Tests write to the Testnet contract only with `GIGPAY_TESTNET_WRITES=1`, and those escrows pay the team wallet.
-- **Practice-wallet funding.** Friendbot rate-limits by IP. When it refuses, the app asks the Supabase Edge Function `fund-practice-wallet`, which creates the practice wallet with 25 Testnet XLM from the team Testnet funding account `GAG74N2W…` (one top-up per signed-in account; its key is in Supabase Vault, never in this repo). Who funded a wallet does not affect counting. The funding account is on the team list and never takes part in escrows.
+- **Practice-wallet funding.** Only Stellar's public Friendbot funds practice wallets, and it rate-limits by IP. When it refuses, the app asks once more, then tells the person to wait a minute or use mobile data. For a group session, start sign-ups a few at a time or have people use mobile data. The old team funding account `GAG74N2W…` was retired in Sprint 2 D2 and stays on the team list.
 - **Privacy:** any record linking a wallet to a person (sign-up email, form response, wallet address) stays out of this public repo. See [PRIVACY.md](PRIVACY.md).
 - Report wallets as wallets. One person can create several practice wallets.

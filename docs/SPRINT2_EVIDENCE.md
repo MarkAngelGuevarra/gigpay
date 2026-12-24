@@ -33,7 +33,7 @@ Notes:
 
 | Criterion | Status | Files | Commits | Tests |
 |:---|:---|:---|:---|:---|
-| (a) Mobile and extensionless users can fund and approve with the badged Testnet practice wallet | Done (used on their own phones by outside wallets on Nov 12, 2026; see On-chain activity) | `src/lib/stellar.js`, `src/context/AuthContext.jsx`, `supabase/functions/fund-practice-wallet` | `663514e`, `e0256b6`, `65a0959` | `test/escrow_submission_integrity.test.js`, `test/onboarding_at_scale.test.js`, `test/onboarding_safety.test.js` |
+| (a) Mobile and extensionless users can fund and approve with the badged Testnet practice wallet | Done (used on their own phones by outside wallets on Nov 12, 2026; see On-chain activity) | `src/lib/stellar.js`, `src/context/AuthContext.jsx`, `supabase/functions/fund-practice-wallet` (removed Dec 24, 2026; see the approved SOW section below) | `663514e`, `e0256b6`, `65a0959` | `test/escrow_submission_integrity.test.js`, `test/onboarding_at_scale.test.js`, `test/onboarding_safety.test.js` |
 | (b) Public ledger shows every on-chain escrow, methods, caller public keys, timestamps and Stellar Expert links | Done | `src/components/VerificationLedgerModal.jsx`, `src/lib/ledgerIntegrity.js`, `scripts/index_escrows.mjs` | `9f5f2e9`, `8702923`, `b5e36eb`, `6b87016` | `test/ledger_integrity.test.js` |
 | (c) 1-click CSV export of the ledger | Done | `src/components/VerificationLedgerModal.jsx`, `src/lib/ledgerIntegrity.js` (`ledgerToCsv`) | baseline `d02ca3f`; `b5e36eb`, `d20f800` | `test/ledger_integrity.test.js` |
 
@@ -89,6 +89,19 @@ Reported as history, not as a target. As of 2026-11-17 the contract has 75 escro
 
 - All 41 outside wallets that exist on-chain were created by the public Testnet Friendbot, not by a team wallet or the GigPay funding pool.
 - Counts are wallets, not verified people. Duplicate locks, #15's unactivated wallet, after-hours escrows (#60, #71) and large Testnet amounts are disclosed in `EVIDENCE_TABLE.md`.
+
+## Approved SOW (December 2026): Deliverable 2, wallets
+
+Status on December 24, 2026. This is GigPay's own reading, not a program sign-off.
+
+| Criterion | Status | Files | Tests |
+|:---|:---|:---|:---|
+| (a) xBull or Albedo as well as Varial; each of the three completes a v2 payment on Testnet | Connecting is built (PR #18, PR #19). The three payments are **not done yet** | `src/lib/wallet/`, `src/components/WalletConnectModal.jsx` | `walletConnector.test.jsx`, `kitWallets.test.jsx` |
+| (b) The practice wallet always shows a confirmation screen | Done (PR #19) | `src/lib/signing/`, `src/components/SigningConfirmationModal.jsx` | `signingGate.test.jsx`, `signingConfirmation.test.jsx` |
+| (c) Refuses anything not Testnet or not GigPay | Done (PR #19) | `src/lib/signing/describeTransaction.js` | `signingGate.test.jsx` |
+| (d) Back up, restore and delete the practice wallet | Built | `src/lib/practiceWalletBackup.js`, `src/components/PracticeWalletModal.jsx` | `practiceWalletBackup.test.jsx`, `practiceWalletScreens.test.jsx` |
+| (e) An automated check that no secret key is ever sent | Built; runs in CI on every push | `src/__tests__/helpers/everythingSent.js`, `src/__tests__/helpers/fakeTestnet.js` | `noSecretKeyLeaves.test.jsx` |
+| (f) The server funding tool and its key are removed | Removed from the code. Deleting the live key, table and functions from Supabase is **not done yet**: it follows the deploy | `supabase/migrations/20261224090000_remove_practice_wallet_funding_pool.sql` | `noSecretKeyLeaves.test.jsx`, `test/onboarding_at_scale.test.js` |
 
 ## Known gaps
 
