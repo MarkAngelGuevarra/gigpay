@@ -326,6 +326,13 @@
     padding: 1rem;
   }
 
+  /* The signing confirmation is the only dialog on screen while it is open. The others stay mounted (they keep what
+     the person typed) and come back if signing is cancelled. */
+  body[data-signing-open] .gp-modal-backdrop:not(.gp-signing-backdrop),
+  body[data-signing-open] [role='dialog'][aria-modal='true']:not(.gp-signing-backdrop *) {
+    display: none;
+  }
+
   .gp-modal {
     width: 100%;
     max-width: 460px;

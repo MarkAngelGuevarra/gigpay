@@ -9,6 +9,7 @@ import AuthPage from './pages/AuthPage';
 import ErrorBoundary from './components/ErrorBoundary';
 import PilotGuideWidget from './components/PilotGuideWidget';
 import PilotIntakeBanner from './components/PilotIntakeBanner';
+import SigningConfirmationModal from './components/SigningConfirmationModal';
 import { TaskProvider } from './context/TaskContext';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -111,6 +112,7 @@ function App() {
             <TaskProvider>
               <Router>
                 <AppShell pilotToolsEnabled={pilotToolsEnabled} />
+                <SigningConfirmationModal />
                 {analyticsEnabled && <Analytics />}
               </Router>
             </TaskProvider>

@@ -203,11 +203,15 @@ runTest(14, "Stacking Context & Z-Index Analysis across Banner and Modals", () =
   const ledgerZ = parseInt(ledgerZMatch[1], 10);
   assert.ok(ledgerZ > bannerZ, `Ledger modal zIndex (${ledgerZ}) must be higher than banner (${bannerZ})`);
 
-  // Verify wallet onboarding modal is above banner
-  const onboardingZMatch = navbarSrc.match(/showOnboardingModal[\s\S]*?zIndex:\s*(\d+)/);
-  assert.ok(onboardingZMatch, "Onboarding modal must specify zIndex");
-  const onboardingZ = parseInt(onboardingZMatch[1], 10);
-  assert.ok(onboardingZ > bannerZ, `Onboarding modal zIndex (${onboardingZ}) must be higher than banner (${bannerZ})`);
+  // Verify the wallet list and the signing confirmation are above the banner (both use .gp-modal-backdrop)
+  const componentsCssSrc = readGigpayFile('src/styles/components.css');
+  const backdropZMatch = componentsCssSrc.match(/\.gp-modal-backdrop\s*\{[\s\S]*?z-index:\s*(\d+)/);
+  assert.ok(backdropZMatch, "Dialog backdrop CSS rule must specify z-index");
+  const backdropZ = parseInt(backdropZMatch[1], 10);
+  assert.ok(backdropZ > bannerZ, `Dialog backdrop z-index (${backdropZ}) must be higher than banner (${bannerZ})`);
+  for (const file of ['src/components/WalletConnectModal.jsx', 'src/components/SigningConfirmationModal.jsx']) {
+    assert.ok(readGigpayFile(file).includes('gp-modal-backdrop'), `${file} must use the shared dialog backdrop`);
+  }
 
   // Verify toast container is above banner (.toast-stack in src/index.css)
   const toastZMatch = indexCssSrc.match(/\.toast-stack\s*\{[\s\S]*?z-index:\s*(\d+)/);
