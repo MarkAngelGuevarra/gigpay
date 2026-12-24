@@ -2,11 +2,11 @@ import * as StellarSdk from '@stellar/stellar-sdk';
 import { isDisputeActive } from './taskLifecycle.js';
 import { getEnvVar, getRawEnvVar, isOfflineDemoEnabled } from './env.js';
 import { withTimeout } from './withTimeout.js';
-import { varialConnector, VARIAL_WALLET_NAME } from './wallet/varialConnector.js';
+import { VARIAL_WALLET_NAME } from './wallet/varialConnector.js';
+import { assertWalletNetwork, walletError } from './wallet/walletNetwork.js';
+import { findWallet, getActiveWallet, rememberActiveWallet } from './wallet/walletRegistry.js';
 import { connectWithWallet, signWithWallet } from './wallet/walletSession.js';
-
-// The wallet that connects and signs. Everything below goes through the connector's shared interface.
-const walletConnector = varialConnector;
+import { confirmAndSign, SIGNING_WINDOW_SECONDS } from './signing/signingGate.js';
 
 // Network waits sized for a classroom on one shared Wi-Fi: 5s/10s caps made healthy-but-slow Horizon and
 // Soroban RPC answers fail (seen in the Nov 11, 2026 dry run). Nothing is sent before these steps finish.
@@ -57,7 +57,8 @@ export const isOfflineMode = () =>
 export const isPracticeWalletNetwork = (network = NETWORK) =>
   ['TESTNET', 'STANDALONE', 'LOCAL'].includes(String(network || '').trim().toUpperCase());
 
-export const isEphemeralSignerAllowed = (network = NETWORK) => isPracticeWalletNetwork(network) && !isOfflineMode();
+export const isEphemeralSignerAllowed = (network = NETWORK) =>
+  isPracticeWalletNetwork(network) && PASSPHRASE !== StellarSdk.Networks.PUBLIC && !isOfflineMode();
 // GIGPAY_DISABLE_SIMULATOR_SIGNER lets test suites run the full flow in offline demo mode, so routine test
 // runs do not create escrows on the shared production contract (and pollute its evidence).
 
@@ -420,26 +421,70 @@ export const checkSorobanRpcHealth = async () => {
   }
 };
 
-const signXdrWithWallet = async (xdr, address, { returnEnvelope = false } = {}) => {
-  const signedXdr = await signWithWallet(walletConnector, xdr, { address, expectedPassphrase: PASSPHRASE });
-  return returnEnvelope
-    ? StellarSdk.TransactionBuilder.fromXDR(signedXdr, PASSPHRASE)
-    : signedXdr;
+/**
+ * The one place a practice wallet's key signs. Refuses to run on Mainnet, whichever way the network is given.
+ */
+const signXdrWithPracticeWallet = async (xdr, keypair) => {
+  if (!isPracticeWalletNetwork() || PASSPHRASE === StellarSdk.Networks.PUBLIC) {
+    throw walletError('PRACTICE_WALLET_BLOCKED', 'Practice wallets only work on Stellar Testnet. Nothing was signed or sent.');
+  }
+  const tx = StellarSdk.TransactionBuilder.fromXDR(xdr, PASSPHRASE);
+  tx.sign(keypair);
+  return tx.toXDR();
 };
 
 /**
- * Checks if the Varial Wallet extension (formerly Freighter) is installed and answering.
- * @returns {Promise<boolean>}
+ * Shows the confirmation screen for a prepared transaction and returns it signed, by this browser's practice wallet
+ * when practiceKeypair is given, otherwise by the connected wallet. Every signature in the app goes through here.
  */
-export const checkFreighterConnection = () => walletConnector.isConnected();
+const signPreparedTransaction = ({ preparedTx, simulation = null, address, practiceKeypair = null, expect = 'contract' }) => {
+  const { connector } = getActiveWallet();
+  const wallet = practiceKeypair
+    ? {
+        name: 'Practice wallet',
+        isPractice: true,
+        sign: (xdr) => signXdrWithPracticeWallet(xdr, practiceKeypair),
+      }
+    : {
+        name: connector.name,
+        prepare: async () => {
+          await connector.prepare?.();
+          if (connector.reportsNetwork !== false) {
+            assertWalletNetwork(await connector.getNetwork(), PASSPHRASE, connector.name);
+          }
+        },
+        sign: (xdr) => signWithWallet(connector, xdr, { address, expectedPassphrase: PASSPHRASE }),
+        cancel: () => connector.cancel?.(),
+      };
+  return confirmAndSign({
+    preparedTx,
+    simulation,
+    expect,
+    signerAddress: address,
+    passphrase: PASSPHRASE,
+    contractIds: SUPPORTED_ESCROW_CONTRACT_IDS,
+    wallet,
+  });
+};
 
 /**
- * Connects the wallet extension, only when it is on this build's network.
+ * Checks if the connected wallet (Varial Wallet unless another one was chosen) can be reached.
+ * @returns {Promise<boolean>}
+ */
+export const checkFreighterConnection = () => getActiveWallet().connector.isConnected();
+
+/**
+ * Connects one of the wallets in walletRegistry.js, only when it is on this build's network.
  * Falls back to a simulated key only when explicit offline demo mode is enabled.
  */
-export const connectWallet = async () => {
+export const connectWallet = async (walletId = 'varial') => {
   try {
-    return await connectWithWallet(walletConnector, PASSPHRASE);
+    const wallet = findWallet(walletId);
+    if (!wallet) throw walletError('WALLET_UNKNOWN', 'GigPay doesn’t support that wallet.');
+    // xBull and Albedo open their window inside this call, so nothing may be awaited before it.
+    const connection = await connectWithWallet(wallet.connector, PASSPHRASE);
+    rememberActiveWallet(wallet.id);
+    return connection;
   } catch (error) {
     // A refusal (wrong network, permission denied) or a missing wallet is never turned into a demo wallet.
     const isRefusal = !!error.code && error.code !== 'WALLET_TIMEOUT';
@@ -527,25 +572,19 @@ export const requestWalletSignature = async (publicKey, description, { offlineDe
         name: "GigPay_Action",
         value: description.substring(0, 64)
       }))
-      .setTimeout(30)
+      .setTimeout(SIGNING_WINDOW_SECONDS)
       .build();
 
-    // If using an ephemeral student testnet wallet, sign directly with the stored keypair
+    // A practice wallet belonging to this browser signs with its stored key, any other address with its own wallet.
     const { sec: storedSecKey, pub: storedPubKey } = readStoredEphemeralKeys();
-    if (isPracticeWalletNetwork() && storedSecKey && storedPubKey && publicKey === storedPubKey) {
-      try {
-        const kp = StellarSdk.Keypair.fromSecret(storedSecKey);
-        transaction.sign(kp);
-        return { success: true, signedXdr: transaction.toXDR() };
-      } catch (signErr) {
-        console.warn("Ephemeral signature notice:", signErr);
-      }
-    }
-
-    const xdr = transaction.toXDR();
-
-    const signedXdr = await signXdrWithWallet(xdr, publicKey);
-    return { success: true, signedXdr };
+    const isOwnPracticeWallet = isPracticeWalletNetwork() && storedSecKey && storedPubKey && publicKey === storedPubKey;
+    const signedTx = await signPreparedTransaction({
+      preparedTx: transaction,
+      address: publicKey,
+      practiceKeypair: isOwnPracticeWallet ? StellarSdk.Keypair.fromSecret(storedSecKey) : null,
+      expect: 'note',
+    });
+    return { success: true, signedXdr: signedTx.toXDR() };
   } catch (error) {
     console.error("Wallet Signature Error or Timeout.", error);
     throw error;
@@ -642,7 +681,7 @@ export const simulateFundTask = async ({
         StellarSdk.nativeToScVal(stroops, { type: 'i128' })
       )
     )
-    .setTimeout(60)
+    .setTimeout(SIGNING_WINDOW_SECONDS)
     .build();
 
   const { simResult, preparedTx } = await simulateAndAssemble(tx);
@@ -961,7 +1000,7 @@ export const checkFreelancerPayoutAccount = async (address, { getBalance = getAc
 /**
  * Executes the complete fund_task flow:
  * 1. Simulates & prepares the Soroban invocation transaction.
- * 2. Signs via Varial Wallet OR automatically via a real Friendbot-funded Ephemeral Testnet keypair in Simulator/Mobile mode.
+ * 2. Shows the confirmation screen, then signs with the connected wallet or this browser's practice wallet.
  * 3. Submits signed transaction to Soroban Testnet RPC.
  * 4. Polls for final on-chain transaction confirmation and records the u32 onChainTaskId.
  *
@@ -1039,21 +1078,19 @@ export const submitFundTask = async ({
 
   try {
     // 4. Prepare & simulate transaction on Soroban Testnet RPC
-    const { preparedTx } = await simulateFundTask({
+    const { preparedTx, simulation } = await simulateFundTask({
       clientAddress: effectiveClientAddress,
       freelancerAddress: payoutAddress,
       amount,
       tokenAddress
     });
 
-    let signedTx;
-    if (ephemeralSigner && ephemeralSigner.keypair) {
-      preparedTx.sign(ephemeralSigner.keypair);
-      signedTx = preparedTx;
-    } else {
-      // Request user signature via the connected wallet
-      signedTx = await signXdrWithWallet(preparedTx.toXDR(), effectiveClientAddress, { returnEnvelope: true });
-    }
+    const signedTx = await signPreparedTransaction({
+      preparedTx,
+      simulation,
+      address: effectiveClientAddress,
+      practiceKeypair: ephemeralSigner?.keypair,
+    });
 
     if (typeof onSigned === 'function') {
       try {
@@ -1251,7 +1288,7 @@ export const simulateApproveTask = async ({ clientAddress, taskId, offlineDemo =
     .addOperation(
       contract.call('approve_task', StellarSdk.nativeToScVal(numericTaskId, { type: 'u32' }))
     )
-    .setTimeout(60)
+    .setTimeout(SIGNING_WINDOW_SECONDS)
     .build();
 
   const { simResult, preparedTx } = await simulateAndAssemble(tx);
@@ -1293,7 +1330,7 @@ const demoReleaseResult = async (label) => {
 /**
  * Executes the complete approve_task flow:
  * 1. Simulates & prepares the Soroban release invocation.
- * 2. Signs via Varial Wallet OR automatically via Ephemeral Testnet keypair in Simulator/Mobile mode.
+ * 2. Shows the confirmation screen, then signs with the connected wallet or this browser's practice wallet.
  * 3. Submits signed transaction to Soroban Testnet RPC.
  * 4. Polls for final transaction confirmation.
  *
@@ -1308,7 +1345,7 @@ const demoReleaseResult = async (label) => {
  * sent, and no release hash is invented). The contract's own "Task already approved" text often never
  * reaches the app, because release builds abort on panic.
  */
-/** The wallet extension is installed and answering. */
+/** The connected wallet can be reached. */
 export const isFreighterReady = checkFreighterConnection;
 
 // A practice wallet's key lives only in the browser that created it. Releasing from another browser (for
@@ -1376,16 +1413,15 @@ export const submitApproveTask = async (
 
   try {
     // 1. Prepare & simulate transaction (throws if the contract would reject the release)
-    const { preparedTx } = await prepare({ clientAddress: effectiveClientAddress, taskId });
+    const { preparedTx, simulation } = await prepare({ clientAddress: effectiveClientAddress, taskId });
 
-    let signedTx;
-    if (ephemeralSigner && ephemeralSigner.keypair) {
-      preparedTx.sign(ephemeralSigner.keypair);
-      signedTx = preparedTx;
-    } else {
-      // 2. Request user signature via the connected wallet
-      signedTx = await signXdrWithWallet(preparedTx.toXDR(), effectiveClientAddress, { returnEnvelope: true });
-    }
+    // 2. Show what will be signed, then sign it with the practice wallet or the connected wallet
+    const signedTx = await signPreparedTransaction({
+      preparedTx,
+      simulation,
+      address: effectiveClientAddress,
+      practiceKeypair: ephemeralSigner?.keypair,
+    });
 
     // 3-4. Submit and wait for confirmation. A release that is not confirmed yet must not mark the task
     // as paid: throw, so the task stays unreleased; pressing Release again later either confirms it or
@@ -1404,6 +1440,8 @@ export const submitApproveTask = async (
       isDemo: false
     };
   } catch (error) {
+    // Cancelled or refused before anything was sent: nothing to look up on-chain.
+    if (error?.passThrough) throw error;
     // Never report a failed release as a success: TaskContext rolls back the optimistic
     // "Completed" state on throw, which is what keeps every open tab truthful.
     // The one exception is an escrow the contract itself reports as already paid out.
@@ -1417,7 +1455,7 @@ export const submitApproveTask = async (
 };
 
 /**
- * Shared Soroban operation preparation, signing (Varial Wallet or Testnet practice wallet),
+ * Shared Soroban operation preparation, confirmation screen and signing (connected wallet or practice wallet),
  * pre-send onSigned persistence hook, and confirmation polling used by Escrow v2 entrypoints.
  */
 export const signAndSubmitSorobanOperation = async (
@@ -1454,18 +1492,17 @@ export const signAndSubmitSorobanOperation = async (
       networkPassphrase: PASSPHRASE,
     })
       .addOperation(operation)
-      .setTimeout(60)
+      .setTimeout(SIGNING_WINDOW_SECONDS)
       .build();
 
-    const { preparedTx } = await simulateAndAssemble(tx);
+    const { preparedTx, simResult } = await simulateAndAssemble(tx);
 
-    let signedTx;
-    if (ephemeralSigner && ephemeralSigner.keypair) {
-      preparedTx.sign(ephemeralSigner.keypair);
-      signedTx = preparedTx;
-    } else {
-      signedTx = await signXdrWithWallet(preparedTx.toXDR(), effectiveSigner, { returnEnvelope: true });
-    }
+    const signedTx = await signPreparedTransaction({
+      preparedTx,
+      simulation: simResult,
+      address: effectiveSigner,
+      practiceKeypair: ephemeralSigner?.keypair,
+    });
 
     if (typeof onSigned === 'function') {
       try {

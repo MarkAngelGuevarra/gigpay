@@ -24,6 +24,7 @@ globalThis.fetch = async () => { throw new Error('offline test: network disabled
 
 const S = await import('@stellar/stellar-sdk');
 const stellar = await import('../src/lib/stellar.js');
+const { registerSigningScreen } = await import('../src/lib/signing/signingGate.js');
 
 let passed = 0;
 let failed = 0;
@@ -38,8 +39,30 @@ localStorage.setItem('gigpay_ephemeral_pubkey', client.publicKey());
 localStorage.setItem('gigpay_ephemeral_seckey', client.secret());
 const freelancer = S.Keypair.random().publicKey();
 
-const unsignedTx = () => new S.TransactionBuilder(new S.Account(client.publicKey(), '1'), { fee: '100', networkPassphrase: S.Networks.TESTNET })
-  .addOperation(S.Operation.bumpSequence({ bumpTo: '2' })).setTimeout(30).build();
+// A real approve_task call and the transfer Stellar's simulation reports for it: the signing gate refuses anything else.
+const address = (value) => new S.Address(value).toScVal();
+const preparedRelease = () => {
+  const contractId = stellar.V1_FLOW_CONTRACT_ID;
+  const preparedTx = new S.TransactionBuilder(new S.Account(client.publicKey(), '1'), { fee: '100', networkPassphrase: S.Networks.TESTNET })
+    .addOperation(new S.Contract(contractId).call('approve_task', S.nativeToScVal(12, { type: 'u32' }))).setTimeout(240).build();
+  const transfer = new S.xdr.ContractEvent({
+    ext: new S.xdr.ExtensionPoint(0),
+    contractId: S.StrKey.decodeContract(stellar.NATIVE_SAC_CONTRACT_ID),
+    type: S.xdr.ContractEventType.contract(),
+    body: new S.xdr.ContractEventBody(0, new S.xdr.ContractEventV0({
+      topics: [S.nativeToScVal('transfer', { type: 'symbol' }), address(contractId), address(freelancer), S.nativeToScVal('native')],
+      data: S.nativeToScVal(50000000n, { type: 'i128' }),
+    })),
+  });
+  return { preparedTx, simulation: { events: [new S.xdr.DiagnosticEvent({ inSuccessfulContractCall: true, event: transfer })] } };
+};
+// Stands in for the person pressing Continue on the confirmation screen.
+let confirmations = [];
+registerSigningScreen((request) => {
+  confirmations.push(request.description);
+  queueMicrotask(request.confirm);
+  return () => {};
+});
 const onChainTask = (isApproved) => ({ client: client.publicKey(), freelancer, amount: 50000000n, token: stellar.NATIVE_SAC_CONTRACT_ID, is_funded: true, is_approved: isApproved });
 const taskRecord = { id: 'b3c1e7a0-0000-4000-8000-000000000001', title: 'Logo', amount: '5', status: 'Under Review', on_chain_task_id: 12, client_wallet: client.publicKey(), freelancer_wallet: freelancer, tx_hash: 'a'.repeat(64) };
 const hostError = () => { throw new Error('Soroban simulation failed: HostError: Error(WasmVm, InvalidAction) VM call trapped: UnreachableCodeReached'); };
@@ -63,17 +86,39 @@ await test('Release rejected by the contract + get_task says approved -> Complet
 
 await test('Release still pending + get_task says approved -> already released, not "pending"', async () => {
   const out = await stellar.submitApproveTask({ clientAddress: client.publicKey(), taskId: taskRecord }, {
-    prepare: async () => ({ preparedTx: unsignedTx() }),
+    prepare: async () => preparedRelease(),
     send: async (tx) => ({ status: 'PENDING', hash: tx.hash().toString('hex') }),
     readTask: async () => onChainTask(true)
   });
   assert.strictEqual(out.alreadyReleased, true);
   assert.strictEqual(out.hash, null);
+  assert.strictEqual(confirmations.length, 1, 'the release was shown before the practice wallet signed it');
+  assert.strictEqual(confirmations[0].amountText, '5 XLM');
+  assert.strictEqual(confirmations[0].to.address, freelancer);
+});
+
+await test('Release cancelled on the confirmation screen: nothing signed or sent, the escrow is not looked up', async () => {
+  const restore = registerSigningScreen((request) => { queueMicrotask(request.cancel); return () => {}; });
+  let sends = 0;
+  let lookups = 0;
+  await assert.rejects(() => stellar.submitApproveTask({ clientAddress: client.publicKey(), taskId: taskRecord }, {
+    prepare: async () => preparedRelease(),
+    send: async () => { sends++; return { status: 'SUCCESS' }; },
+    readTask: async () => { lookups++; return onChainTask(false); }
+  }), (e) => e.code === 'SIGNING_CANCELLED' && e.notSent === true);
+  restore();
+  await assert.rejects(() => stellar.submitApproveTask({ clientAddress: client.publicKey(), taskId: taskRecord }, {
+    prepare: async () => preparedRelease(),
+    send: async () => { sends++; return { status: 'SUCCESS' }; },
+    readTask: async () => { lookups++; return onChainTask(false); }
+  }), (e) => e.code === 'SIGNING_SCREEN_MISSING');
+  assert.deepStrictEqual([sends, lookups], [0, 0]);
+  registerSigningScreen((request) => { queueMicrotask(request.confirm); return () => {}; });
 });
 
 await test('Release pending + get_task says not approved -> pending error, task not marked paid', async () => {
   await assert.rejects(() => stellar.submitApproveTask({ clientAddress: client.publicKey(), taskId: taskRecord }, {
-    prepare: async () => ({ preparedTx: unsignedTx() }),
+    prepare: async () => preparedRelease(),
     send: async (tx) => ({ status: 'PENDING', hash: tx.hash().toString('hex') }),
     readTask: async () => onChainTask(false)
   }), (e) => e.message === stellar.RELEASE_PENDING_MESSAGE);
@@ -197,7 +242,7 @@ await test('Release from the wrong browser: clear message at once, nothing prepa
   await assert.rejects(
     stellar.submitApproveTask(
       { clientAddress: otherWallet, taskId: { ...taskRecord, client_wallet: otherWallet } },
-      { prepare: async () => { prepared = true; return { preparedTx: unsignedTx() }; }, send: async () => { sent = true; return { status: 'SUCCESS' }; }, readTask: async () => null, freighterReady: async () => false }
+      { prepare: async () => { prepared = true; return preparedRelease(); }, send: async () => { sent = true; return { status: 'SUCCESS' }; }, readTask: async () => null, freighterReady: async () => false }
     ),
     (err) => err.message === stellar.wrongBrowserReleaseMessage(otherWallet) && err.message.includes(otherWallet.slice(0, 8)) && /no money moved/.test(err.message)
   );

@@ -231,23 +231,27 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
       expect(screen.getByText('Local')).toBeInTheDocument();
     });
 
+    const pickVarial = () => fireEvent.click(screen.getByRole('button', { name: /^Varial Wallet/ }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Wallet' }));
+    pickVarial();
     await waitFor(() => {
       expect(screen.getAllByText(/Please switch it to Stellar Local \(Standalone\)/).length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect Wallet' }));
+    // The list stays open after a refusal, so the person can fix the wallet and try again.
+    pickVarial();
     await waitFor(() => {
       expect(screen.getAllByText(/Mainnet wallets are disabled/i).length).toBeGreaterThan(0);
     });
     expect(localStorage.getItem('gigpay_wallet_public_key')).toBeNull();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect Wallet' }));
+    pickVarial();
     await waitFor(() => {
-      expect(screen.getByText(/Connected to Stellar Local \(Standalone\):/)).toBeInTheDocument();
+      expect(screen.getByText(/Varial Wallet connected to Stellar Local \(Standalone\):/)).toBeInTheDocument();
     });
+    expect(screen.queryByRole('dialog', { name: 'Connect Stellar Wallet' })).not.toBeInTheDocument();
     expect(screen.getByText('Local')).toBeInTheDocument();
   });
 
