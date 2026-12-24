@@ -146,7 +146,7 @@ const LandingPage = () => {
               Try a milestone escrow in under two minutes
             </h2>
             <p className="mt-4 max-w-[46ch] text-[15px] leading-relaxed text-zinc-400 sm:text-base">
-              Choose your role to start on Stellar Testnet with a built-in practice wallet or Varial Wallet.
+              Choose your role to start on Stellar Testnet with a built-in practice wallet or your own Varial, xBull or Albedo wallet.
             </p>
 
             {user && !isSimulationMode ? (
