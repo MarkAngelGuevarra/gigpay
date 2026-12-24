@@ -57,6 +57,24 @@ export const safeHttpsUrl = (url) => {
   }
 };
 
+/**
+ * Payments that still need this wallet's signature or still owe it money: everything not finished, plus a settlement
+ * whose share this wallet hasn't claimed. Without the wallet's key these can't be released, refunded or claimed by it.
+ * A row without its transaction hash still counts: it is safer to ask for one backup too many than one too few.
+ */
+export const openPaymentsForWallet = (tasks, address) => {
+  if (!address) return [];
+  return (tasks || []).filter((task) => {
+    if (!task || task.status === 'Failed') return false;
+    const isClient = task.client_wallet === address;
+    const isFreelancer = task.freelancer_wallet === address;
+    if (!isClient && !isFreelancer) return false;
+    if ((STATUS_RANK[task.status] || 0) < 3) return true;
+    if (task.status !== 'Settled') return false;
+    return (isClient && Number(task.client_payout_stroops) > 0) || (isFreelancer && Number(task.freelancer_payout_stroops) > 0);
+  });
+};
+
 const WRITE_ONCE_FIELDS = [
   'on_chain_task_id',
   'contract_id',

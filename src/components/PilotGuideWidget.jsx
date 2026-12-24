@@ -393,7 +393,11 @@ export default function PilotGuideWidget() {
       case 'connect_wallet': {
         try {
           if (typeof connectTesterWallet === 'function') {
-            await connectTesterWallet();
+            const { publicKey: practiceAddress } = (await connectTesterWallet()) || {};
+            if (practiceAddress === null) {
+              addToast('Tap Connect Wallet at the top, then start a new practice wallet or restore yours from its backup file.', 'info');
+              break;
+            }
             addToast('Practice Testnet wallet connected. Test XLM may take up to 30 seconds to arrive.', 'success');
           } else if (typeof connectWallet === 'function') {
             await connectWallet();

@@ -14,6 +14,7 @@ import {
   Copy,
   Check,
   ChevronDown,
+  KeyRound,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -26,12 +27,14 @@ import {
   ensureEphemeralAccountFunded,
   buildExplorerAccountUrl,
   isPracticeWalletNetwork,
+  getStoredPracticeWalletAddress,
   STELLAR_NETWORK_NAME,
 } from '../lib/stellar';
 import { networkLabel } from '../lib/wallet/walletNetwork';
 import { getActiveWallet } from '../lib/wallet/walletRegistry';
 import VerificationLedgerModal from './VerificationLedgerModal';
 import WalletConnectModal from './WalletConnectModal';
+import PracticeWalletModal from './PracticeWalletModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { isPilotToolsEnabled } from '../lib/env';
 
@@ -46,6 +49,8 @@ const Navbar = () => {
   const pilotToolsEnabled = isPilotToolsEnabled();
 
   const [showWalletModal, setShowWalletModal] = useState(false);
+  // Which practice wallet screen is open: null, 'manage', 'restore' or 'signout'.
+  const [practiceView, setPracticeView] = useState(null);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
   const [walletMenuOpen, setWalletMenuOpen] = useState(false);
   const [copiedWallet, setCopiedWallet] = useState(false);
@@ -139,17 +144,24 @@ const Navbar = () => {
     return () => controller.abort();
   }, [publicKey, user, user?.id, isSimulationMode, balanceRefreshTick]);
 
-  const handleSignOut = async () => {
+  const completeSignOut = async (options) => {
     if (isSigningOut) return;
     setIsSigningOut(true);
     setBalance(null);
     setIsLoadingBalance(false);
     try {
-      await signOut();
+      await signOut(options);
+      setPracticeView(null);
       navigate('/');
     } finally {
       setIsSigningOut(false);
     }
+  };
+
+  // Signing out clears the practice wallet from this browser, so its backup warning comes first.
+  const handleSignOut = () => {
+    if (!isSimulationMode && getStoredPracticeWalletAddress()) setPracticeView('signout');
+    else completeSignOut();
   };
 
   const formatKey = (key) => {
@@ -169,13 +181,23 @@ const Navbar = () => {
     addToast(`${wallet.label} connected to ${NETWORK_LABEL.full}: ${formatKey(address)}`, 'success');
   };
 
+  const hasPracticeWallet = !isSimulationMode && Boolean(getStoredPracticeWalletAddress());
+
   const handleUsePracticeWallet = () => {
-    connectTesterWallet();
+    connectTesterWallet(undefined, { startNew: true });
     setShowWalletModal(false);
     addToast(
-      `Practice ${NETWORK_LABEL.short} wallet created in this browser. Test XLM can take up to 30 seconds to arrive.`,
+      hasPracticeWallet
+        ? 'Your practice wallet is in use.'
+        : `Practice ${NETWORK_LABEL.short} wallet created in this browser. Test XLM can take up to 30 seconds to arrive.`,
       'success'
     );
+  };
+
+  const closePracticeWallet = useCallback(() => setPracticeView(null), []);
+  const handlePracticeWalletDone = (message) => {
+    setPracticeView(null);
+    addToast(message, 'success');
   };
 
   const handleCopyWallet = async () => {
@@ -462,6 +484,19 @@ const Navbar = () => {
                             Connect another wallet
                             <Wallet size={13} />
                           </button>
+                          {hasPracticeWallet && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWalletMenuOpen(false);
+                                setPracticeView('manage');
+                              }}
+                              className="gp-btn gp-btn-ghost w-full justify-between !px-2.5 text-[13px]"
+                            >
+                              Back up, restore or delete
+                              <KeyRound size={13} />
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
@@ -535,7 +570,25 @@ const Navbar = () => {
           networkName={NETWORK_LABEL.full}
           onConnect={handleConnect}
           onUsePractice={isPracticeWalletNetwork() ? handleUsePracticeWallet : null}
+          hasPracticeWallet={hasPracticeWallet}
+          onRestorePractice={
+            isPracticeWalletNetwork() && !isSimulationMode
+              ? () => {
+                  setShowWalletModal(false);
+                  setPracticeView('restore');
+                }
+              : null
+          }
           onClose={closeWalletModal}
+        />
+      )}
+
+      {practiceView && (
+        <PracticeWalletModal
+          initialView={practiceView}
+          onDone={handlePracticeWalletDone}
+          onSignOut={() => completeSignOut({ clearPracticeWallet: true })}
+          onClose={closePracticeWallet}
         />
       )}
 

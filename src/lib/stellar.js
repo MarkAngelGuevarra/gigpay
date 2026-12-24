@@ -7,6 +7,7 @@ import { assertWalletNetwork, walletError } from './wallet/walletNetwork.js';
 import { findWallet, getActiveWallet, rememberActiveWallet } from './wallet/walletRegistry.js';
 import { connectWithWallet, signWithWallet } from './wallet/walletSession.js';
 import { confirmAndSign, SIGNING_WINDOW_SECONDS } from './signing/signingGate.js';
+import { backupFileName, createPracticeWalletBackup, openPracticeWalletBackup, readPracticeWalletBackup } from './practiceWalletBackup.js';
 
 // Network waits sized for a classroom on one shared Wi-Fi: 5s/10s caps made healthy-but-slow Horizon and
 // Soroban RPC answers fail (seen in the Nov 11, 2026 dry run). Nothing is sent before these steps finish.
@@ -140,6 +141,11 @@ export const ensureEphemeralAccountFunded = async (publicKey, { attempts = 5, de
 // loses a wallet that already funded an escrow.
 const EPHEMERAL_PUB = 'gigpay_ephemeral_pubkey';
 const EPHEMERAL_SEC = 'gigpay_ephemeral_seckey';
+// Set when the person deleted their practice wallet, or cleared it by signing out. While it is set, nothing creates a
+// new wallet by itself: they choose to restore the old one or start a new one. It holds no key and no address.
+const PRACTICE_WALLET_REMOVED = 'gigpay_practice_wallet_removed';
+// The address whose backup file the person said they saved. An address only: never the file, the password or the key.
+const PRACTICE_WALLET_BACKED_UP = 'gigpay_practice_wallet_backed_up';
 let practiceWalletOwner = null;
 const scoped = (base) => (practiceWalletOwner ? `${base}:${practiceWalletOwner}` : base);
 
@@ -174,6 +180,7 @@ const storeEphemeralKeys = (publicKey, secretKey) => {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(scoped(EPHEMERAL_PUB), publicKey);
       localStorage.setItem(scoped(EPHEMERAL_SEC), secretKey);
+      localStorage.removeItem(scoped(PRACTICE_WALLET_REMOVED));
     }
   } catch (e) {
     console.warn("Session storage notice:", e);
@@ -206,6 +213,112 @@ const readStoredEphemeralPublicKey = () => readStoredEphemeralKeys().pub;
 /** True when this key is the practice wallet generated in this browser (used for the "Practice wallet" badge). */
 export const isSimulatorWallet = (key) => !!key && key === readStoredEphemeralPublicKey();
 
+/** The practice wallet stored in this browser for the signed-in account, whether or not it is the one in use. */
+export const getStoredPracticeWalletAddress = () => {
+  const { pub, sec } = readStoredEphemeralKeys();
+  return pub && sec ? pub : null;
+};
+
+/** True when this account's practice wallet was deleted or cleared here, and no new one has been chosen since. */
+export const isPracticeWalletRemoved = () => {
+  try {
+    return !readStoredEphemeralPublicKey() && localStorage.getItem(scoped(PRACTICE_WALLET_REMOVED)) === '1';
+  } catch {
+    return false;
+  }
+};
+
+/** The storage key other tabs watch to notice that the practice wallet was deleted or replaced. Holds an address only. */
+export const practiceWalletStorageKey = () => scoped(EPHEMERAL_PUB);
+
+const readOwnPracticeWallet = () => {
+  if (!isPracticeWalletNetwork() || PASSPHRASE === StellarSdk.Networks.PUBLIC) {
+    throw walletError('PRACTICE_WALLET_BLOCKED', 'Practice wallets only work on Stellar Testnet.');
+  }
+  const { pub, sec } = readStoredEphemeralKeys();
+  if (!pub || !sec) throw walletError('PRACTICE_WALLET_MISSING', "There is no practice wallet in this browser.");
+  return { publicKey: pub, secretKey: sec };
+};
+
+/** The practice wallet's encrypted backup file: { publicKey, fileName, text }. */
+export const backUpPracticeWallet = async (password) => {
+  const { publicKey, secretKey } = readOwnPracticeWallet();
+  const text = await createPracticeWalletBackup({ secretKey, network: NETWORK, password });
+  return { publicKey, fileName: backupFileName(publicKey), text };
+};
+
+/** Notes that the person has the current practice wallet's backup file. */
+export const recordPracticeWalletBackup = () => {
+  const address = getStoredPracticeWalletAddress();
+  try {
+    if (address) localStorage.setItem(scoped(PRACTICE_WALLET_BACKED_UP), address);
+  } catch (e) {
+    console.warn("Practice wallet storage notice:", e);
+  }
+};
+
+/** True when the person saved a backup of the practice wallet that is in this browser now. */
+export const hasPracticeWalletBackup = () => {
+  const address = getStoredPracticeWalletAddress();
+  try {
+    return Boolean(address) && localStorage.getItem(scoped(PRACTICE_WALLET_BACKED_UP)) === address;
+  } catch {
+    return false;
+  }
+};
+
+/** The practice wallet's secret key, for the person to see on their own screen after they ask for it. */
+export const revealPracticeWalletSecret = () => readOwnPracticeWallet().secretKey;
+
+/** The address in a backup file, checked before asking for its password. */
+export const inspectPracticeWalletBackup = (text) => readPracticeWalletBackup(text, { network: NETWORK }).publicKey;
+
+/** Opens a backup file and makes its wallet this account's practice wallet, replacing any other. Returns its address. */
+export const restorePracticeWallet = async (text, password) => {
+  if (!isEphemeralSignerAllowed()) {
+    throw walletError('PRACTICE_WALLET_BLOCKED', 'Practice wallets only work on Stellar Testnet.');
+  }
+  const owner = practiceWalletOwner;
+  if (!owner) throw walletError('SIGN_IN_REQUIRED', 'Sign in before restoring a practice wallet.');
+  const { publicKey, secretKey } = await openPracticeWalletBackup(text, password, { network: NETWORK });
+  // Opening the file takes a moment: never store one person's wallet under the account that signed in meanwhile.
+  if (practiceWalletOwner !== owner) throw walletError('SIGN_IN_REQUIRED', 'The signed-in account changed. Nothing was restored.');
+  storeEphemeralKeys(publicKey, secretKey);
+  if (getStoredPracticeWalletAddress() !== publicKey) {
+    throw walletError('STORAGE_BLOCKED', "This browser didn't let GigPay save the wallet. Turn off private browsing, then try again.");
+  }
+  recordPracticeWalletBackup();
+  return publicKey;
+};
+
+/** Removes this account's practice wallet key from this browser for good. Returns the address it had, or null. */
+export const deletePracticeWallet = () => {
+  const publicKey = readStoredEphemeralPublicKey();
+  try {
+    // The marker goes first: if storage fails part way, no new wallet quietly takes this one's place.
+    if (practiceWalletOwner) localStorage.setItem(scoped(PRACTICE_WALLET_REMOVED), '1');
+    for (const storage of [localStorage, typeof sessionStorage === 'undefined' ? null : sessionStorage]) {
+      for (const key of [scoped(EPHEMERAL_SEC), scoped(EPHEMERAL_PUB), EPHEMERAL_SEC, EPHEMERAL_PUB]) storage?.removeItem(key);
+    }
+  } catch (e) {
+    console.warn("Practice wallet storage notice:", e);
+  }
+  const { pub, sec } = readStoredEphemeralKeys();
+  if (pub || sec) {
+    throw walletError('STORAGE_BLOCKED', "This browser didn't let GigPay remove the wallet. Clear this site's data in your browser settings to remove it.");
+  }
+  return publicKey;
+};
+
+export const NO_WALLET_MESSAGE =
+  'Connect a wallet first: choose Connect Wallet at the top, or restore your practice wallet from its backup file. Nothing was sent and no money moved.';
+
+// With no wallet at all, the signing steps below fall back to a pretend demo payment. That is right for the offline demo,
+// but someone who deleted their practice wallet must never be shown a payment that didn't happen.
+export const requireWalletAfterRemoval = (address) => {
+  if (isDemoWallet(address) && isPracticeWalletRemoved()) throw walletError('NO_WALLET', NO_WALLET_MESSAGE);
+};
+
 /**
  * Returns this browser's own practice (simulator) wallet address, creating one if needed.
  * Synchronous so a "Use Test Wallet" tap responds instantly; Friendbot funding runs in the background
@@ -213,39 +326,28 @@ export const isSimulatorWallet = (key) => !!key && key === readStoredEphemeralPu
  *
  * Every tester gets a distinct real Testnet address, unlike the shared DEMO keys (one of which is the
  * team's own wallet), so a freelancer has a payout address of their own to give the client.
- * Returns null where the simulator is not allowed (anything other than Testnet).
+ * Returns null where the simulator is not allowed (anything other than Testnet), and after the person removed their
+ * practice wallet, until they ask for a new one (startNew).
  */
-export const provisionSimulatorWallet = () => {
+export const provisionSimulatorWallet = ({ startNew = false } = {}) => {
   if (!isEphemeralSignerAllowed()) return null;
   const existing = readStoredEphemeralPublicKey();
   if (existing) return existing;
+  if (!startNew && isPracticeWalletRemoved()) return null;
   const keypair = StellarSdk.Keypair.random();
   storeEphemeralKeys(keypair.publicKey(), keypair.secret());
   requestFriendbotFunding(keypair.publicKey());
   return keypair.publicKey();
 };
 
-/**
- * Generates a new ephemeral Testnet keypair, stores it for this browser, and waits for Friendbot funding.
- */
-export const createEphemeralTestnetWallet = async () => {
+const createFundedPracticeKeypair = async () => {
   if (!isEphemeralSignerAllowed()) {
     throw new Error('The practice wallet is only available on Stellar Testnet or Local networks.');
   }
   const keypair = StellarSdk.Keypair.random();
-  const publicKey = keypair.publicKey();
-  const secretKey = keypair.secret();
-
-  storeEphemeralKeys(publicKey, secretKey);
-
-  await requestFriendbotFunding(publicKey);
-
-  return {
-    publicKey,
-    secretKey,
-    network: NETWORK,
-    isEphemeral: true
-  };
+  storeEphemeralKeys(keypair.publicKey(), keypair.secret());
+  await requestFriendbotFunding(keypair.publicKey());
+  return keypair;
 };
 
 /**
@@ -254,6 +356,7 @@ export const createEphemeralTestnetWallet = async () => {
  */
 export const getOrProvisionEphemeralSigner = async (requestedAddress) => {
   if (!isEphemeralSignerAllowed()) return null;
+  requireWalletAfterRemoval(requestedAddress);
   try {
     const { sec: storedSec, pub: storedPub } = readStoredEphemeralKeys();
 
@@ -265,11 +368,8 @@ export const getOrProvisionEphemeralSigner = async (requestedAddress) => {
     }
 
     if (!requestedAddress || isDemoWallet(requestedAddress)) {
-      const created = await createEphemeralTestnetWallet();
-      return {
-        keypair: StellarSdk.Keypair.fromSecret(created.secretKey),
-        publicKey: created.publicKey
-      };
+      const keypair = await createFundedPracticeKeypair();
+      return { keypair, publicKey: keypair.publicKey() };
     }
   } catch (err) {
     console.warn("[Ephemeral Signer] Provision notice:", err.message);
@@ -539,6 +639,7 @@ export const getAccountBalance = async (publicKey) => {
  * If in Demo Mode, automatically simulates a successful signature after a 1.5s delay.
  */
 export const requestWalletSignature = async (publicKey, description, { offlineDemo = false } = {}) => {
+  if (!offlineDemo && !isOfflineDemoEnabled()) requireWalletAfterRemoval(publicKey);
   try {
     // Offline/simulation sessions and demo keys simulate signatures locally without Horizon or a wallet.
     if (offlineDemo || isOfflineDemoEnabled() || isDemoWallet(publicKey)) {
@@ -1353,7 +1454,8 @@ export const isFreighterReady = checkFreighterConnection;
 // 30s and say "unlock Freighter", which phone testers can't act on (Nov 11, 2026 dry run).
 export const wrongBrowserReleaseMessage = (address) =>
   `This escrow was locked from practice wallet ${String(address || '').slice(0, 8)}…, which isn't in this browser. ` +
-  "Open GigPay in the browser where you locked the funds (usually the one you opened from the invite link) and release it there. Nothing was sent and no money moved.";
+  "Restore it here from its backup file (Connect Wallet, then Restore from a backup), or open GigPay in the browser where you locked the funds " +
+  "(usually the one you opened from the invite link) and release it there. Nothing was sent and no money moved.";
 
 export const submitApproveTask = async (
   { clientAddress, taskId, offlineDemo = false },

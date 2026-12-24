@@ -14,6 +14,7 @@ import {
   NETWORK_RPC_TIMEOUT_MS,
   sorobanServer,
   parseXlmToStroops,
+  requireWalletAfterRemoval,
   validateEscrowParties,
   checkBalanceSufficiency,
   checkFreelancerPayoutAccount,
@@ -604,6 +605,7 @@ export const submitV2FundTask = async (
   // Stellar, so there are no network checks and a blank payout uses the demo freelancer key, as on v1.
   // A real escrow never falls back to it: it needs the freelancer's own address.
   const simulationOnly = isV2SimulationOnly(offlineDemo);
+  if (!simulationOnly) requireWalletAfterRemoval(clientAddress);
   const requestedPayout = typeof freelancerAddress === 'string' ? freelancerAddress.trim() : '';
   const payoutAddress = requestedPayout || (simulationOnly ? DEMO_FREELANCER_KEY : '');
   if (!simulationOnly || requestedPayout) {

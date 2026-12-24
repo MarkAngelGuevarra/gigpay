@@ -295,7 +295,11 @@ describe('Phase 2 Slice 4: intra-tab sync, portals, double-submit guards, error 
     expect(balanceCalls).toBe(3);
 
     // Sign out clears balance cleanly and aborts stale balance update
+    // (the practice wallet's backup warning comes first; this task still needs the wallet, so it asks for a tick)
     fireEvent.click(screen.getByRole('button', { name: /Sign Out/i }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Sign out without a backup/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign out and clear' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out and clear' }));
     await waitFor(() => {
       expect(screen.queryByText(/90\.00 XLM/)).not.toBeInTheDocument();
     });
