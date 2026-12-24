@@ -72,16 +72,15 @@
     },
     "flow6_review_timeout_release": {
       "taskId": 6,
-      "currentStatus": "Submitted",
       "finalStatus": "Released",
-      "pendingMaturity": true,
       "maturesAfterUnix": 1798081926,
       "maturesAfterUtc": "2026-12-24T03:12:06Z",
       "proofHash": "6666666666666666666666666666666666666666666666666666666666666606",
       "fundTx": "1c9b539ddb12e005016102ca6c39f8c00620154a0850137fb770c4421e9895b1",
       "acceptTx": "51c6444f2dd014dc874003997d006eef9d89cfdc75f552a31880f230e6d608ff",
       "submitTx": "de8c6fd84ef12ef4069ec43de50b3070f5024199aef879d2cb5441b085c8ba8c",
-      "earlyClaimSimulationError": "Error(Contract, #22)"
+      "earlyClaimSimulationError": "Error(Contract, #22)",
+      "claimReviewTimeoutTx": "429b1f76311e2cb0476821bf75a8b948515a1b48fe80c5e506d0b64fc4ad6bd5"
     },
     "flow7_arbitration_disabled_guard_and_refund": {
       "taskId": 7,
@@ -112,9 +111,7 @@
     },
     "flow9_opt_in_arbitration_ruling_pull_claim": {
       "taskId": 9,
-      "currentStatus": "Disputed",
       "finalStatus": "Settled",
-      "pendingMaturity": true,
       "maturesAfterUnix": 1798082196,
       "maturesAfterUtc": "2026-12-24T03:16:36Z",
       "arbitrator": "GACMGTLYNJAGQBMEAP2V4O5PT56PMO4LLQK5BQ3MCNAI5B6YIIOEOVIU",
@@ -123,7 +120,14 @@
       "acceptTx": "dde8aac6350b6a2ba524eec87ee233bedb8836b8fba8ea6ac55e3bfdbcd5c41d",
       "raiseDisputeTx": "01534a4c4a03a69e0110199a7c9dbf95c89594dfbf85fe1448e0aabe5c03477d",
       "blockedApproveSimulationError": "Error(Contract, #20)",
-      "earlyArbitrateSimulationError": "Error(Contract, #30)"
+      "earlyArbitrateSimulationError": "Error(Contract, #30)",
+      "rulingHash": "9999999999999999999999999999999999999999999999999999999999999999",
+      "clientAmount": "400000",
+      "freelancerAmount": "600000",
+      "arbitrateDisputeTx": "fa175e2b88ae8ef934c3aa301d84a43df3d0572d50eab67b62a902c499c5a485",
+      "claimPayoutClientTx": "bd6063e578cb113bb1eac5f3756923dbb1f518eed125d6c4174c360cbac006af",
+      "claimPayoutFreelancerTx": "2fc838297e02c5465ec676803b24896ea4d7d53d63dfa94b4d6d84b0ec17a50e",
+      "totalLockedAfter": "0"
     }
   }
 }
