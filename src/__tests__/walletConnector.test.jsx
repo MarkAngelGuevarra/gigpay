@@ -62,6 +62,7 @@ describe('Wallet network matching (Testnet and Mainnet builds)', () => {
     if (refusal) {
       await expect(connect).rejects.toMatchObject({ code: refusal, notSent: true });
       await expect(sign).rejects.toMatchObject({ code: refusal, notSent: true });
+      expect(connector.requestAccess).not.toHaveBeenCalled();
       expect(connector.signTransaction).not.toHaveBeenCalled();
     } else {
       await expect(connect).resolves.toMatchObject({ publicKey: ADDRESS, networkPassphrase: expectedPassphrase });
@@ -70,7 +71,14 @@ describe('Wallet network matching (Testnet and Mainnet builds)', () => {
     }
   });
 
-  it('reads the network again before every signature, so switching after connecting is caught', async () => {
+  it('reads the network again after access and before every signature, so switching is caught', async () => {
+    const switchedWhileAsking = fakeConnector(ON_TESTNET);
+    switchedWhileAsking.requestAccess.mockImplementation(async () => {
+      switchedWhileAsking.getNetwork.mockResolvedValue(ON_MAINNET);
+      return { address: ADDRESS };
+    });
+    await expect(connectWithWallet(switchedWhileAsking, TESTNET)).rejects.toMatchObject({ code: 'MAINNET_WALLET_BLOCKED' });
+
     const connector = fakeConnector(ON_TESTNET);
     await connectWithWallet(connector, TESTNET);
     connector.getNetwork.mockResolvedValue(ON_MAINNET);

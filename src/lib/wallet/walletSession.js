@@ -1,14 +1,15 @@
 import { assertWalletNetwork, walletError } from './walletNetwork.js';
 
 /**
- * Connects through any wallet connector. The address is handed to the app only after the wallet's network
- * matches expectedPassphrase, so a wallet on the wrong network never becomes the connected wallet.
+ * Connects through any wallet connector. The wallet's network is checked before it asks for access, so a wallet on
+ * the wrong network is refused without opening a prompt, and again afterwards, in case it was switched meanwhile.
  */
 export const connectWithWallet = async (connector, expectedPassphrase) => {
   if (!(await connector.isConnected())) {
     throw new Error('WALLET_NOT_INSTALLED');
   }
   try {
+    assertWalletNetwork(await connector.getNetwork(), expectedPassphrase, connector.name);
     const { address } = await connector.requestAccess();
     if (!address) throw new Error(`Could not read a Stellar address from ${connector.name}.`);
     const walletNetwork = await connector.getNetwork();

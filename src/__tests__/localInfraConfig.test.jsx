@@ -191,7 +191,8 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
     const mockNetworkFn = vi.fn()
       .mockResolvedValueOnce({ network: 'TESTNET', networkPassphrase: StellarSdk.Networks.TESTNET })
       .mockResolvedValueOnce({ network: 'PUBLIC', networkPassphrase: StellarSdk.Networks.PUBLIC })
-      .mockResolvedValueOnce({ network: 'STANDALONE', networkPassphrase: StellarSdk.Networks.STANDALONE });
+      // Stays: an accepted wallet's network is read before and after it asks for access.
+      .mockResolvedValue({ network: 'STANDALONE', networkPassphrase: StellarSdk.Networks.STANDALONE });
     const mockApi = {
       isAllowed: async () => ({ isAllowed: true }),
       setAllowed: async () => ({ isAllowed: true }),
