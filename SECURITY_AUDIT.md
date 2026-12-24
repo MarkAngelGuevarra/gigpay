@@ -38,7 +38,7 @@ The review focuses on four defense layers:
 | **THREAT-07** | **RPC Latency & False Failure** | Network latency on Testnet RPC causing timeout and user panic. | Resilient exponential backoff polling (`pollSorobanTransactionWithBackoff`) with `1500ms -> 2250ms -> 3375ms -> 5000ms` schedule. | **VERIFIED (PASSED)** |
 | **THREAT-08** | **Database Tampering** | Authenticated user attempts to modify tasks or profiles belonging to another user. | Supabase PostgreSQL Row Level Security (`RLS`) enforces `auth.uid() = id` on `public.profiles` and `client_id = auth.uid()` on `public.tasks`.  A `BEFORE UPDATE` trigger (`enforce_task_update`) makes escrow fields write-once and limits who can change each status. Inserts are only role-checked, and the claim step does not verify the payout address server-side. | **PARTLY MITIGATED** |
 | **THREAT-09** | **Dispute freeze bypass** | The dispute freeze is an app and database rule, not a contract rule. A client can call `approve_task` directly (for example from Stellar Lab or the CLI) and the contract releases the funds during a dispute. The database service role (Supabase dashboard) can change dispute fields, because the `enforce_task_update` trigger only restricts signed-in users. | Today: the app, its signing layer and the database trigger block a release through GigPay while a dispute is open ([docs/DISPUTE_RESOLUTION.md](docs/DISPUTE_RESOLUTION.md)). Planned fix: revised SOW (contract v2 on-chain dispute/refund; wallet confirmation screen and key export). | **OPEN** |
-| **THREAT-10** | **Practice wallet signing and team funding key** | The Testnet practice wallet keeps its secret key in this browser's `localStorage` and signs GigPay fund and release transactions without a confirmation screen (`src/lib/stellar.js`). A script running in the page could read the key or get a transaction signed. This includes code shipped by whoever can deploy gigpay.tech (a push to main auto-deploys via Vercel): until the proposed wallet hardening adds a confirmation screen and key export, the practice wallet is controlled by the browser code GigPay serves. New practice wallets may be funded from a team-held Testnet funding account whose key is server-side (Supabase Vault, used by the `fund-practice-wallet` Edge Function). | Today: Testnet only (no cash value); the CSP limits which scripts can load; the funding function gives one top-up per signed-in account and its key is never in the repository. Planned fix: revised SOW (contract v2 on-chain dispute/refund; wallet confirmation screen and key export). | **OPEN** |
+| **THREAT-10** | **Practice wallet signing and team funding key** | The Testnet practice wallet keeps its secret key in this browser's `localStorage` and signs GigPay transactions (`src/lib/stellar.js`). Since Sprint 2 D2, every signature first shows a confirmation screen read from the prepared transaction, and only GigPay escrow actions on this build's network can be signed (`src/lib/signing/`). A script running in the page could still read the key. This includes code shipped by whoever can deploy gigpay.tech (a push to main auto-deploys via Vercel): until key backup and export ship, the practice wallet is controlled by the browser code GigPay serves. New practice wallets may be funded from a team-held Testnet funding account whose key is server-side (Supabase Vault, used by the `fund-practice-wallet` Edge Function). | Today: Testnet only (no cash value); the CSP limits which scripts can load; the funding function gives one top-up per signed-in account and its key is never in the repository. Still planned in Sprint 2 D2: practice wallet backup, restore and delete, and removal of the server-side funding key. | **OPEN** |
 
 ---
 
@@ -47,16 +47,16 @@ The review focuses on four defense layers:
 ### 3.1 Key handling (current, Testnet)
 GigPay has two signing paths:
 ```
-Varial (formerly Freighter) path:
-User (Browser) <---> Varial wallet extension (signs in the extension) <---> Stellar RPC / Horizon
-  The extension shows its own signing prompt. GigPay never sees the secret key.
+Connected wallet path (Varial, formerly Freighter; xBull; Albedo):
+User (Browser) ---> GigPay confirmation screen ---> wallet extension or wallet window signs ---> GigPay checks it ---> Stellar RPC / Horizon
+  The wallet shows its own signing prompt too. GigPay never sees the secret key.
 
 Practice wallet path (Testnet only):
-User (Browser) ---> Testnet secret key in this browser's localStorage ---> GigPay signs ---> Stellar RPC / Horizon
-  No separate confirmation screen today; the client types CONFIRM before a release (THREAT-10).
+User (Browser) ---> GigPay confirmation screen ---> Testnet secret key in this browser's localStorage signs ---> Stellar RPC / Horizon
+  The key stays readable by code running in the page (THREAT-10).
 ```
-- **Varial signing:** `signTransaction(xdr, { network: 'TESTNET', networkPassphrase, accountToSign })`.
-- **Practice-wallet signing:** the stored keypair signs the prepared transaction in `src/lib/stellar.js`, with no wallet prompt.
+- **Connected wallet signing:** `signTransaction(xdr, { address, networkPassphrase })`. The result is sent only if it is exactly the prepared transaction and carries a valid signature from that address for this network, so a wallet on another network can't get through.
+- **Practice-wallet signing:** the stored keypair signs the prepared transaction in `src/lib/stellar.js`, only after Continue on the confirmation screen.
 - **Session state:** the app stores the active public key (`G...`). The practice wallet's secret key is also kept in this browser.
 - **Server-side keys:** no user keys are stored server-side. The only server-side key is the team's Testnet funding-account key in Supabase Vault (never in the repository), used to fund new practice wallets when Friendbot rate-limits (THREAT-10).
 

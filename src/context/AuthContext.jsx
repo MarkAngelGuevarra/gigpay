@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { clearInvitePayout } from '../lib/invite';
+import { forgetActiveWallet } from '../lib/wallet/walletRegistry';
 import { connectWallet as connectWalletExtension, DEMO_PUBLIC_KEY, DEMO_FREELANCER_KEY, createEphemeralTestnetWallet, checkFreighterConnection, isDemoWallet, provisionSimulatorWallet, setPracticeWalletFundingFallback, setPracticeWalletOwner, isSimulatorWallet, STELLAR_NETWORK_NAME } from '../lib/stellar';
 
 // Friendbot rate-limits by IP, so a room of testers on one Wi-Fi can't all be funded by it. GigPay's
@@ -43,6 +44,7 @@ const clearStoredSessionCaches = ({ preserveInvite = false } = {}) => {
   } catch (e) {
     console.warn("Storage cleanup notice:", e);
   }
+  forgetActiveWallet();
   if (!preserveInvite) {
     clearInvitePayout();
   }
@@ -88,7 +90,7 @@ const rehydrateSessionWallet = (sessionUser, setRawPublicKey) => {
       // Optionally verify with isConnected()
       checkFreighterConnection().then(connected => {
         if (!connected && !cachedKey.startsWith('GBDEMO_') && cachedKey !== DEMO_FREELANCER_KEY && cachedKey !== DEMO_PUBLIC_KEY) {
-          console.info("[AuthContext] Cached wallet session loaded; Varial Wallet active check:", connected);
+          console.info("[AuthContext] Cached wallet session loaded; connected wallet active check:", connected);
         }
       }).catch(() => {});
     } else if (sessionUser) {
@@ -156,7 +158,7 @@ export const AuthProvider = ({ children }) => {
   const rehydrateWalletForSession = (sessionUser) => rehydrateSessionWallet(sessionUser, setRawPublicKey);
 
   // Each signed-in account gets its own practice wallet (see setPracticeWalletOwner in stellar.js), so a
-  // shared lab PC never hands one student's wallet to the next. A Varial Wallet is left untouched.
+  // shared lab PC never hands one student's wallet to the next. A connected wallet (Varial, xBull, Albedo) is left untouched.
   useEffect(() => {
     const realUserId = user && !isSimulationUser(user) ? user.id : null;
     setPracticeWalletOwner(realUserId);
@@ -347,15 +349,17 @@ export const AuthProvider = ({ children }) => {
     } catch (e) {
       console.warn("[AuthContext] Storage cleanup notice:", e);
     }
+    forgetActiveWallet();
     setPublicKey(null);
   };
 
-  const connectWallet = async () => {
+  // Called straight from a click: xBull and Albedo open their own window, which browsers only allow then.
+  const connectWallet = async (walletId) => {
     if (isSimulationUser(user)) {
-      throw new Error('Sign in with a tester account to connect Varial Wallet.');
+      throw new Error('Sign in with a tester account to connect your own wallet.');
     }
     try {
-      const res = await connectWalletExtension();
+      const res = await connectWalletExtension(walletId);
       if (res?.error) throw new Error(res.error);
       const rawKey = typeof res.publicKey === 'string'
         ? res.publicKey
@@ -381,6 +385,7 @@ export const AuthProvider = ({ children }) => {
     const demoKey = effectiveRole === 'freelancer' ? DEMO_FREELANCER_KEY : DEMO_PUBLIC_KEY;
     const allowUpgrade = !!user && !isSimulationUser(user);
     const resolved = setPublicKey(demoKey, { upgrade: allowUpgrade });
+    forgetActiveWallet();
     try {
       localStorage.setItem('gigpay_wallet_public_key', resolved || demoKey);
       if (user?.id) localStorage.setItem('gigpay_wallet_owner_id', user.id);

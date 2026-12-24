@@ -1,0 +1,13 @@
+{
+  "name": "unused-wallet-sdk",
+  "version": "1.0.0",
+  "description": "Empty stand-in for the Stellar Wallets Kit dependencies GigPay never loads (see \"overrides\" in the root package.json).",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  }
+}

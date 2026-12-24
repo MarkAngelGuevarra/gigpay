@@ -34,6 +34,7 @@
     "vitest": "^5.1.1"
   },
   "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "2.8.0",
     "@stellar/stellar-sdk": "^16.0.1",
     "@stellar/varial-sdk": "^7.0.0",
     "@supabase/supabase-js": "^2.110.0",
@@ -45,5 +46,21 @@
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-router-dom": "^7.18.1"
+  },
+  "overrides": {
+    "@creit.tech/stellar-wallets-kit": {
+      "@hot-wallet/sdk": "file:../../../vendor/unused-wallet-sdk",
+      "@ledgerhq/hw-app-str": "file:../../../vendor/unused-wallet-sdk",
+      "@ledgerhq/hw-transport": "file:../../../vendor/unused-wallet-sdk",
+      "@ledgerhq/hw-transport-webusb": "file:../../../vendor/unused-wallet-sdk",
+      "@lobstrco/signer-extension-api": "file:../../../vendor/unused-wallet-sdk",
+      "@metamask/connect-stellar": "file:../../../vendor/unused-wallet-sdk",
+      "@reown/appkit": "file:../../../vendor/unused-wallet-sdk",
+      "@stellar/freighter-api": "file:../../../vendor/unused-wallet-sdk",
+      "@stellar/stellar-sdk": "file:../../../vendor/unused-wallet-sdk",
+      "@trezor/connect-web": "file:../../../vendor/unused-wallet-sdk",
+      "@walletconnect/sign-client": "file:../../../vendor/unused-wallet-sdk",
+      "@walletconnect/types": "file:../../../vendor/unused-wallet-sdk"
+    }
   }
 }

@@ -154,7 +154,11 @@ describe('Varial Wallet connector', () => {
 
     const signer = StellarSdk.Keypair.random().publicKey();
     vi.spyOn(StellarSdk.Horizon.Server.prototype, 'loadAccount').mockResolvedValue(new StellarSdk.Account(signer, '1'));
+    const { registerSigningScreen } = await import('../lib/signing/signingGate.js');
+    const showScreen = vi.fn(() => () => {});
+    registerSigningScreen(showScreen);
     await expect(stellar.requestWalletSignature(signer, 'Sign test')).rejects.toMatchObject({ code: 'MAINNET_WALLET_BLOCKED' });
+    expect(showScreen).not.toHaveBeenCalled();
     expect(sdk.signTransaction).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
@@ -177,6 +181,12 @@ describe('Varial Wallet connector', () => {
       .filter((file) => /\.jsx?$/.test(file) && !/__tests__|[\\/]test[\\/]|^test[\\/]/.test(file));
     const importers = sources.filter((file) => readFileSync(join('src', file), 'utf8').includes("'@stellar/varial-sdk'"));
     expect(importers.map((file) => file.replaceAll('\\', '/'))).toEqual(['lib/wallet/varialConnector.js']);
-    expect(readFileSync('package.json', 'utf8')).not.toContain('freighter-api');
+
+    // Stellar Wallets Kit asks for freighter-api; package.json swaps it for the empty stub in vendor/.
+    const { dependencies, devDependencies } = JSON.parse(readFileSync('package.json', 'utf8'));
+    expect(Object.keys({ ...dependencies, ...devDependencies })).not.toContain('@stellar/freighter-api');
+    const installed = Object.entries(JSON.parse(readFileSync('package-lock.json', 'utf8')).packages)
+      .filter(([path]) => path.endsWith('node_modules/@stellar/freighter-api'));
+    expect(installed.map(([, entry]) => entry.resolved)).toEqual(['vendor/unused-wallet-sdk']);
   });
 });

@@ -1,13 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import {
-  ShieldAlert,
   LogOut,
   User,
-  Download,
-  Globe,
-  Shield,
   ExternalLink,
   Wallet,
   FileSpreadsheet,
@@ -34,7 +29,9 @@ import {
   STELLAR_NETWORK_NAME,
 } from '../lib/stellar';
 import { networkLabel } from '../lib/wallet/walletNetwork';
+import { getActiveWallet } from '../lib/wallet/walletRegistry';
 import VerificationLedgerModal from './VerificationLedgerModal';
+import WalletConnectModal from './WalletConnectModal';
 import { usePilotFeedbackState, PILOT_FORM_URL } from '../hooks/usePilotFeedbackState';
 import { isPilotToolsEnabled } from '../lib/env';
 
@@ -48,8 +45,7 @@ const Navbar = () => {
   const location = useLocation();
   const pilotToolsEnabled = isPilotToolsEnabled();
 
-  const [error, setError] = useState('');
-  const [showOnboardingModal, setShowOnboardingModal] = useState(false);
+  const [showWalletModal, setShowWalletModal] = useState(false);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
   const [walletMenuOpen, setWalletMenuOpen] = useState(false);
   const [copiedWallet, setCopiedWallet] = useState(false);
@@ -89,15 +85,6 @@ const Navbar = () => {
     window.addEventListener('gigpay:balance-refresh', triggerRefresh);
     return () => window.removeEventListener('gigpay:balance-refresh', triggerRefresh);
   }, []);
-
-  useEffect(() => {
-    if (!showOnboardingModal || typeof window === 'undefined') return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setShowOnboardingModal(false);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showOnboardingModal]);
 
   const {
     isCompleted: isPilotCompleted,
@@ -171,20 +158,24 @@ const Navbar = () => {
     return `${str.slice(0, 5)}…${str.slice(-4)}`;
   };
 
-  const handleConnect = async () => {
-    setError('');
-    try {
-      // Rejects when the wallet isn't on this build's network, so reaching the next line means it matches.
-      const res = await connectWallet();
-      addToast(`Connected to ${NETWORK_LABEL.full}: ${formatKey(res?.publicKey)}`, 'success');
-    } catch (err) {
-      if (err.message === 'WALLET_NOT_INSTALLED') {
-        setShowOnboardingModal(true);
-      } else {
-        setError(err.message);
-        addToast(err.message || 'Failed to connect wallet', 'error');
-      }
-    }
+  const openWalletModal = () => setShowWalletModal(true);
+  const closeWalletModal = useCallback(() => setShowWalletModal(false), []);
+
+  // Runs straight from the click in the wallet list: nothing may be awaited before connectWallet, or browsers block
+  // the xBull and Albedo windows. Errors are shown in the list itself.
+  const handleConnect = async (wallet) => {
+    const { publicKey: address } = await connectWallet(wallet.id);
+    setShowWalletModal(false);
+    addToast(`${wallet.label} connected to ${NETWORK_LABEL.full}: ${formatKey(address)}`, 'success');
+  };
+
+  const handleUsePracticeWallet = () => {
+    connectTesterWallet();
+    setShowWalletModal(false);
+    addToast(
+      `Practice ${NETWORK_LABEL.short} wallet created in this browser. Test XLM can take up to 30 seconds to arrive.`,
+      'success'
+    );
   };
 
   const handleCopyWallet = async () => {
@@ -413,10 +404,12 @@ const Navbar = () => {
                           <span className="text-[12.5px] font-medium text-[var(--text-muted)]">
                             Stellar {NETWORK_LABEL.short}
                           </span>
-                          {isSimulatorWallet(publicKey) && (
+                          {isSimulatorWallet(publicKey) ? (
                             <span className="gp-status gp-status--warn !py-0.5 !text-[11.5px]">
                               Practice wallet
                             </span>
+                          ) : !isDemoWallet(publicKey) && (
+                            <span className="gp-status !py-0.5 !text-[11.5px]">{getActiveWallet().label}</span>
                           )}
                         </div>
 
@@ -462,11 +455,11 @@ const Navbar = () => {
                             type="button"
                             onClick={() => {
                               setWalletMenuOpen(false);
-                              handleConnect();
+                              openWalletModal();
                             }}
                             className="gp-btn gp-btn-ghost w-full justify-between !px-2.5 text-[13px]"
                           >
-                            Connect Varial Wallet
+                            Connect another wallet
                             <Wallet size={13} />
                           </button>
                         </div>
@@ -474,7 +467,7 @@ const Navbar = () => {
                     )}
                   </div>
                 ) : (
-                  <button type="button" className="gp-btn gp-btn-primary" onClick={handleConnect}>
+                  <button type="button" className="gp-btn gp-btn-primary" onClick={openWalletModal}>
                     Connect Wallet
                   </button>
                 )}
@@ -535,128 +528,15 @@ const Navbar = () => {
           </div>
         </nav>
 
-        {error && (
-          <div
-            role="alert"
-            className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--signal-danger-border)] bg-[var(--signal-danger-bg)] px-3.5 py-2.5 text-[13.5px] text-[var(--signal-danger)]"
-          >
-            <ShieldAlert size={16} className="shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
       </div>
 
-      {/* Wallet Onboarding Modal */}
-      {showOnboardingModal && typeof document !== 'undefined' && createPortal(
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Connect Stellar Wallet"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowOnboardingModal(false);
-          }}
-          className="gp-modal-backdrop"
-          style={{ zIndex: 100000 }}
-        >
-          <div className="gp-modal max-w-[480px]" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              aria-label="Close"
-              onClick={() => setShowOnboardingModal(false)}
-              className="gp-modal-close"
-            >
-              <X size={18} />
-            </button>
-
-            <div className="flex items-center gap-3 pr-10">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--signal-money-bg)] text-[var(--signal-money)]">
-                <Wallet size={20} />
-              </div>
-              <div>
-                <h2 className="m-0 text-lg font-semibold text-[var(--text-primary)]">Connect a Stellar Wallet</h2>
-                <p className="m-0 text-[13px] text-[var(--text-muted)]">
-                  Five-second milestone settlement on Stellar {NETWORK_LABEL.short}.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-5 flex flex-col gap-4">
-              <div className="flex gap-3">
-                <Download size={18} className="mt-0.5 shrink-0 text-[var(--signal-money)]" />
-                <div>
-                  <h4 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-                    1. Install Varial Wallet (formerly Freighter)
-                  </h4>
-                  <p className="mt-0.5 mb-0 text-[13px] text-[var(--text-muted)]">
-                    Get the Stellar browser extension for Chrome, Edge, Firefox, or Brave, then refresh this page and connect again. Already have Freighter? Varial is its new name.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex gap-3">
-                <Shield size={18} className="mt-0.5 shrink-0 text-[var(--signal-money)]" />
-                <div>
-                  <h4 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-                    2. Back up your recovery phrase
-                  </h4>
-                  <p className="mt-0.5 mb-0 text-[13px] text-[var(--text-muted)]">
-                    Store your recovery phrase offline when setting up an extension wallet. GigPay never asks for it.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex gap-3">
-                <Globe size={18} className="mt-0.5 shrink-0 text-[var(--signal-money)]" />
-                <div>
-                  <h4 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
-                    3. Switch network to {NETWORK_LABEL.short}
-                  </h4>
-                  <p className="mt-0.5 mb-0 text-[13px] text-[var(--text-muted)]">
-                    GigPay only connects when Varial Wallet is on {NETWORK_LABEL.full}.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-col gap-2">
-              {isPracticeWalletNetwork() && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    connectTesterWallet();
-                    setShowOnboardingModal(false);
-                    addToast(
-                      `Practice ${NETWORK_LABEL.short} wallet created in this browser. Test XLM can take up to 30 seconds to arrive.`,
-                      'success'
-                    );
-                  }}
-                  className="gp-btn gp-btn-money gp-btn-lg w-full"
-                >
-                  Use {NETWORK_LABEL.short} practice wallet in this browser
-                </button>
-              )}
-              <div className="grid grid-cols-2 gap-2">
-                <a
-                  href="https://varialwallet.com/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="gp-btn gp-btn-secondary w-full"
-                >
-                  Get Varial Wallet
-                  <ExternalLink size={14} />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setShowOnboardingModal(false)}
-                  className="gp-btn gp-btn-ghost w-full"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>,
-        document.body
+      {showWalletModal && (
+        <WalletConnectModal
+          networkName={NETWORK_LABEL.full}
+          onConnect={handleConnect}
+          onUsePractice={isPracticeWalletNetwork() ? handleUsePracticeWallet : null}
+          onClose={closeWalletModal}
+        />
       )}
 
       {showLedgerModal && (

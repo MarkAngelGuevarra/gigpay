@@ -573,7 +573,7 @@ export const buildV2Deadlines = ({
 };
 
 // ---------------------------------------------------------------------------
-// Write Entrypoint Submitters (reusing the shared Varial Wallet / practice signer)
+// Write Entrypoint Submitters (reusing the shared confirmation screen and signer)
 // ---------------------------------------------------------------------------
 
 export const submitV2FundTask = async (

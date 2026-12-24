@@ -267,6 +267,7 @@ describe('Phase 2 Slice 1: role boundaries, Varial SDK API, and auth confirmatio
     vi.stubEnv('VITE_STELLAR_NETWORK_PASSPHRASE', undefined);
     vi.stubEnv('VITE_HORIZON_URL', undefined);
     vi.stubEnv('VITE_SOROBAN_RPC_URL', undefined);
+    const kp = StellarSdk.Keypair.random();
     const signCalls = [];
     const mockIsConnected = vi.fn()
       .mockResolvedValueOnce({ isConnected: false })
@@ -289,7 +290,9 @@ describe('Phase 2 Slice 1: role boundaries, Varial SDK API, and auth confirmatio
       signTransaction: vi.fn(async (xdr, opts) => {
         signCalls.push({ xdr, opts });
         if (signCalls.length === 1) {
-          return { signedTxXdr: 'SIGNED_XDR_FROM_V6', signerAddress: VALID_ADDRESS };
+          const tx = StellarSdk.TransactionBuilder.fromXDR(xdr, opts.networkPassphrase);
+          tx.sign(kp);
+          return { signedTxXdr: tx.toXDR(), signerAddress: kp.publicKey() };
         }
         return { error: { code: -4, message: 'User declined access' } };
       }),
@@ -304,13 +307,18 @@ describe('Phase 2 Slice 1: role boundaries, Varial SDK API, and auth confirmatio
     expect(await stellar.checkFreighterConnection()).toBe(true);
     await expect(stellar.connectWallet()).rejects.toThrow(/Permission denied/i);
 
-    const kp = StellarSdk.Keypair.random();
+    const { registerSigningScreen } = await import('../lib/signing/signingGate.js');
+    registerSigningScreen(({ confirm }) => {
+      queueMicrotask(confirm);
+      return () => {};
+    });
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
       ok: true,
       json: async () => ({ sequence: '1' }),
     });
     const signed = await stellar.requestWalletSignature(kp.publicKey(), 'Sign milestone test');
-    expect(signed).toEqual({ success: true, signedXdr: 'SIGNED_XDR_FROM_V6' });
+    expect(signed.success).toBe(true);
+    expect(StellarSdk.TransactionBuilder.fromXDR(signed.signedXdr, StellarSdk.Networks.TESTNET).signatures).toHaveLength(1);
     expect(signCalls[0].opts.networkPassphrase).toBe(StellarSdk.Networks.TESTNET);
     expect(signCalls[0].opts.address).toBe(kp.publicKey());
 

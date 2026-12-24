@@ -179,7 +179,7 @@ const PayQrModal = ({ isOpen, onClose, payoutAddress, displayName = '', onToast 
 
         {!canGenerate ? (
           <div className="mt-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 text-[14px] text-[var(--text-secondary)]">
-            Connect Varial Wallet or activate your Testnet practice wallet first to generate your personal GigPay QR card.
+            Connect a wallet or activate your Testnet practice wallet first to generate your personal GigPay QR card.
           </div>
         ) : (
           <div className="mt-4 flex flex-col gap-4">

@@ -7,7 +7,6 @@ const DETECT_TIMEOUT_MS = 3000;
 const READ_TIMEOUT_MS = 5000;
 // A person has to unlock Varial, read the request and approve it.
 const APPROVAL_TIMEOUT_MS = 120000;
-const SIGN_TIMEOUT_MS = 30000;
 
 export const VARIAL_WALLET_NAME = 'Varial Wallet (formerly Freighter)';
 
@@ -58,5 +57,5 @@ export const varialConnector = {
 
   /** Resolves to { signedTxXdr, signerAddress }. */
   signTransaction: async (xdr, options) =>
-    unwrap(await withTimeout(varialSdk.signTransaction(xdr, options), SIGN_TIMEOUT_MS)),
+    unwrap(await withTimeout(varialSdk.signTransaction(xdr, options), APPROVAL_TIMEOUT_MS)),
 };
