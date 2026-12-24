@@ -6,7 +6,7 @@ const NETWORK_LABELS = {
   PUBLIC: { short: 'Mainnet', full: 'Stellar Mainnet' },
 };
 
-const networkNameOf = (passphrase) =>
+export const networkNameOf = (passphrase) =>
   passphrase === Networks.PUBLIC ? 'PUBLIC' : passphrase === Networks.TESTNET ? 'TESTNET' : 'STANDALONE';
 
 /** Display names for a network: { short: 'Testnet', full: 'Stellar Testnet' }. */
