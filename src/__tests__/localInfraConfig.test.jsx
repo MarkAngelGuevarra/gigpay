@@ -17,7 +17,7 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    vi.doUnmock('@stellar/freighter-api');
+    vi.doUnmock('@stellar/varial-sdk');
     vi.doUnmock('../lib/supabase.js');
   });
 
@@ -191,7 +191,8 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
     const mockNetworkFn = vi.fn()
       .mockResolvedValueOnce({ network: 'TESTNET', networkPassphrase: StellarSdk.Networks.TESTNET })
       .mockResolvedValueOnce({ network: 'PUBLIC', networkPassphrase: StellarSdk.Networks.PUBLIC })
-      .mockResolvedValueOnce({ network: 'STANDALONE', networkPassphrase: StellarSdk.Networks.STANDALONE });
+      // Stays: an accepted wallet's network is read before and after it asks for access.
+      .mockResolvedValue({ network: 'STANDALONE', networkPassphrase: StellarSdk.Networks.STANDALONE });
     const mockApi = {
       isAllowed: async () => ({ isAllowed: true }),
       setAllowed: async () => ({ isAllowed: true }),
@@ -201,7 +202,7 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
       getNetwork: mockNetworkFn,
       signTransaction: async () => ({}),
     };
-    vi.doMock('@stellar/freighter-api', () => ({ default: mockApi, ...mockApi }));
+    vi.doMock('@stellar/varial-sdk', () => ({ default: mockApi, ...mockApi }));
 
     const { AuthProvider, useAuth } = await import('../context/AuthContext.jsx');
     const { TaskProvider } = await import('../context/TaskContext.jsx');

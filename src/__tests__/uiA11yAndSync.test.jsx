@@ -19,7 +19,7 @@ describe('Phase 2 Slice 4: intra-tab sync, portals, double-submit guards, error 
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.doUnmock('../lib/supabase.js');
-    vi.doUnmock('@stellar/freighter-api');
+    vi.doUnmock('@stellar/varial-sdk');
   });
 
   it('syncs usePilotFeedbackState across sibling hook instances in the same tab and opens the form once per action under StrictMode', async () => {
@@ -219,7 +219,7 @@ describe('Phase 2 Slice 4: intra-tab sync, portals, double-submit guards, error 
       getNetwork: async () => ({ network: 'TESTNET', networkPassphrase: StellarSdk.Networks.TESTNET }),
       signTransaction: async () => ({}),
     };
-    vi.doMock('@stellar/freighter-api', () => ({ default: mockFreighter, ...mockFreighter }));
+    vi.doMock('@stellar/varial-sdk', () => ({ default: mockFreighter, ...mockFreighter }));
 
     let balanceCalls = 0;
     let resolveStaleBalance;

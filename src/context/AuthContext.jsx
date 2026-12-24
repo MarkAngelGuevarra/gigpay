@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { clearInvitePayout } from '../lib/invite';
-import { connectWallet as connectFreighter, DEMO_PUBLIC_KEY, DEMO_FREELANCER_KEY, createEphemeralTestnetWallet, checkFreighterConnection, isDemoWallet, provisionSimulatorWallet, setPracticeWalletFundingFallback, setPracticeWalletOwner, isSimulatorWallet, STELLAR_NETWORK_NAME } from '../lib/stellar';
+import { connectWallet as connectWalletExtension, DEMO_PUBLIC_KEY, DEMO_FREELANCER_KEY, createEphemeralTestnetWallet, checkFreighterConnection, isDemoWallet, provisionSimulatorWallet, setPracticeWalletFundingFallback, setPracticeWalletOwner, isSimulatorWallet, STELLAR_NETWORK_NAME } from '../lib/stellar';
 
 // Friendbot rate-limits by IP, so a room of testers on one Wi-Fi can't all be funded by it. GigPay's
 // Testnet pool (Edge Function `fund-practice-wallet`) tops up a signed-in tester's practice wallet once.
@@ -88,7 +88,7 @@ const rehydrateSessionWallet = (sessionUser, setRawPublicKey) => {
       // Optionally verify with isConnected()
       checkFreighterConnection().then(connected => {
         if (!connected && !cachedKey.startsWith('GBDEMO_') && cachedKey !== DEMO_FREELANCER_KEY && cachedKey !== DEMO_PUBLIC_KEY) {
-          console.info("[AuthContext] Cached wallet session loaded; Freighter active check:", connected);
+          console.info("[AuthContext] Cached wallet session loaded; Varial Wallet active check:", connected);
         }
       }).catch(() => {});
     } else if (sessionUser) {
@@ -156,7 +156,7 @@ export const AuthProvider = ({ children }) => {
   const rehydrateWalletForSession = (sessionUser) => rehydrateSessionWallet(sessionUser, setRawPublicKey);
 
   // Each signed-in account gets its own practice wallet (see setPracticeWalletOwner in stellar.js), so a
-  // shared lab PC never hands one student's wallet to the next. A Freighter wallet is left untouched.
+  // shared lab PC never hands one student's wallet to the next. A Varial Wallet is left untouched.
   useEffect(() => {
     const realUserId = user && !isSimulationUser(user) ? user.id : null;
     setPracticeWalletOwner(realUserId);
@@ -352,10 +352,10 @@ export const AuthProvider = ({ children }) => {
 
   const connectWallet = async () => {
     if (isSimulationUser(user)) {
-      throw new Error('Sign in with a tester account to connect Freighter.');
+      throw new Error('Sign in with a tester account to connect Varial Wallet.');
     }
     try {
-      const res = await connectFreighter();
+      const res = await connectWalletExtension();
       if (res?.error) throw new Error(res.error);
       const rawKey = typeof res.publicKey === 'string'
         ? res.publicKey

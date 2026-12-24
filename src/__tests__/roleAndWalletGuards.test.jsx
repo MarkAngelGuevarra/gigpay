@@ -50,7 +50,7 @@ function buildSupabaseMock(initialUser, extraSpies = {}) {
   };
 }
 
-describe('Phase 2 Slice 1: role boundaries, Freighter v6 API, and auth confirmation', () => {
+describe('Phase 2 Slice 1: role boundaries, Varial SDK API, and auth confirmation', () => {
   beforeEach(() => {
     vi.resetModules();
     localStorage.clear();
@@ -60,7 +60,7 @@ describe('Phase 2 Slice 1: role boundaries, Freighter v6 API, and auth confirmat
     vi.unstubAllEnvs();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    vi.doUnmock('@stellar/freighter-api');
+    vi.doUnmock('@stellar/varial-sdk');
     vi.doUnmock('../lib/supabase.js');
     vi.doUnmock('../pages/ClientDashboard.jsx');
     vi.doUnmock('../pages/FreelancerDashboard.jsx');
@@ -261,7 +261,7 @@ describe('Phase 2 Slice 1: role boundaries, Freighter v6 API, and auth confirmat
     });
   });
 
-  it('normalizes Freighter v6 objects, rejects denied permission cleanly, and unwraps signedTxXdr and error objects', async () => {
+  it('normalizes Varial SDK objects, rejects denied permission cleanly, and unwraps signedTxXdr and error objects', async () => {
     vi.stubEnv('VITE_OFFLINE_DEMO', 'false');
     vi.stubEnv('VITE_STELLAR_NETWORK', 'TESTNET');
     vi.stubEnv('VITE_STELLAR_NETWORK_PASSPHRASE', undefined);
@@ -295,7 +295,7 @@ describe('Phase 2 Slice 1: role boundaries, Freighter v6 API, and auth confirmat
       }),
     };
 
-    vi.doMock('@stellar/freighter-api', () => ({ default: mockApi, ...mockApi }));
+    vi.doMock('@stellar/varial-sdk', () => ({ default: mockApi, ...mockApi }));
 
     const stellar = await import('../lib/stellar.js');
 
