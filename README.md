@@ -50,7 +50,7 @@ By leveraging the Stellar network and Soroban Smart Contracts, we provide:
 4. **Corrections:** earlier overstated claims and how they were fixed are listed in the correction notice at the top of [EVIDENCE_TABLE.md](EVIDENCE_TABLE.md).
 5. **Tests:** `npm ci && npm test` runs 92 offline tests in 7 suites, `npm run test:unit` (`vitest run`) runs 260 Vitest/RTL tests across 25 files, and `cargo test --locked` runs 10/10 v1 Soroban contract tests in `contracts/gigpay_escrow` and 38/38 v2 tests in `contracts/gigpay_escrow_v2`.
 6. **Privacy:** [PRIVACY.md](PRIVACY.md). Public evidence shows wallet addresses and transactions, never tester emails.
-7. **Work map:** [docs/SPRINT2_EVIDENCE.md](docs/SPRINT2_EVIDENCE.md) maps each item of the draft Sprint 2 proposal (D1–D4) to what exists. These features were built before program approval and are not funded. **Update, Dec 2026:** the revised, technical-only Sprint 2 SOW (D1–D4) is approved and active on Stellar Testnet.
+7. **Work map:** [docs/SPRINT2_EVIDENCE.md](docs/SPRINT2_EVIDENCE.md) tracks each item of the approved Sprint 2 SOW (D1–D4, Stellar Testnet) with its proof. Its second half maps the earlier draft proposal: those features were built before program approval and are not funded.
 8. **Dispute workflow:** [docs/DISPUTE_RESOLUTION.md](docs/DISPUTE_RESOLUTION.md) describes the app-level release pause during a dispute and how a dispute is resolved on Testnet (not arbitration).
 
 ## ⚠️ Known limitations (pilot, Testnet only)
@@ -58,13 +58,13 @@ By leveraging the Stellar network and Soroban Smart Contracts, we provide:
 - **App-level release pause and self-dealing checks (legacy v1 only).** The v1 contract has no dispute state; GigPay's app and signing layer refuse a release while a dispute is open. A client can still call `approve_task` directly, and the database service role can change dispute fields (THREAT-09 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md)). On Escrow v2 the pause is enforced by the contract.
 - **Contract capacity (legacy v1 only).** v1 stores escrows in the contract's instance storage, which has room for roughly 130 more escrows (estimated from its size on Nov 6, 2026). Escrow v2 stores each escrow in its own storage entry, so this limit does not apply to new escrows.
 - **Practice wallets live in the browser.** Each signed-in account gets its own Testnet practice wallet stored in that browser; releasing must be done from a browser that holds that wallet. To move it, download the password-locked backup file and restore it in the other browser. Signing out clears the key after a warning. GigPay can't recover a wallet or a backup password.
-- **New practice wallets depend on Stellar's free faucet.** GigPay's own funding tool was removed in Sprint 2 D2, so no GigPay code uses a server-side Stellar key. The old key is deleted from Supabase after this version is live (THREAT-10). The faucet limits each network, so a full room on one Wi-Fi may have to wait or use mobile data.
+- **New practice wallets depend on Stellar's free faucet.** GigPay's own funding tool was removed in Sprint 2 D2, so no GigPay code uses a server-side Stellar key. The old key and the tool itself were deleted from Supabase on December 24 and 25, 2026 (THREAT-10). The faucet limits each network, so a full room on one Wi-Fi may have to wait or use mobile data.
 
 ---
 
 ## Features built after Sprint 1 (not funded)
 
-Sprint 2 features were built after Sprint 1, before program approval. The Sprint 2 proposal was not approved (Nov 18, 2026); a revised, technical-only SOW is pending. The features below are in `main` and are described as they work today. They are not funded or approved deliverables.
+Sprint 2 features were built after Sprint 1, before program approval. The first Sprint 2 proposal was not approved (Nov 18, 2026); a revised, technical-only SOW was approved in December 2026. The features below are in `main` and are described as they work today. They are not funded or approved deliverables.
 
 **Update, Dec 2026:** the revised, technical-only Sprint 2 SOW (D1–D4) is approved and active on Stellar Testnet.
 
