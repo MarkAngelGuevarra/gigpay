@@ -19,30 +19,39 @@ Everything runs on **Testnet with practice XLM**. Nothing in this project may to
 
 ## 3. Before you open a PR
 
-- `npm test` passes: **91 tests in 7 suites**, and `npm run test:unit` passes **53 Vitest tests in 10 suites**, all offline. If you add or remove tests, keep counts aligned across `README.md`, `SETUP_VERIFICATION.md`, `TESTING.md`, and `CLEAN_INSTALL_LOGS.md` (while preserving dated historical evidence snapshots).
+- `npm test` passes: **92 tests in 7 suites**, and `npm run test:unit` passes **260 Vitest tests in 25 files**, all offline. If you add or remove tests, keep counts aligned across `README.md`, `SETUP_VERIFICATION.md`, `TESTING.md`, and `CLEAN_INSTALL_LOGS.md` (while preserving dated historical evidence snapshots).
 - `npm run lint` (`0` errors, `0` warnings) and `npm run typecheck` pass.
 - `npm run build` succeeds.
 - When changing migrations under `supabase/migrations/`, run `npx supabase db reset` locally and verify `npm run test:db`.
-- CI (`.github/workflows/ci.yml`) is green on your branch (including `cargo test --locked` with 10/10 Rust contract tests).
+- CI (`.github/workflows/ci.yml`) is green on your branch (including `cargo test --locked`: 38 Escrow v2 and 10 Escrow v1 contract tests, plus `cargo fmt --check` and `cargo clippy` for v2).
 - You checked your change in the browser if it affects the UI, including on a phone-sized screen (most testers use phones).
 
-## 4. Scope: nothing new until a revised SOW is approved
+## 4. Scope: only the approved Sprint 2 SOW
 
-Sprint 2 features were built after Sprint 1, before program approval. The Sprint 2 proposal was not approved (Nov 18, 2026); a revised, technical-only SOW is pending. The program counts only work in an approved Statement of Work, and work outside it can get the project removed.
+The revised, technical-only Sprint 2 SOW was approved in December 2026. Its first pull request (#7) is dated December 17, 2026. The program counts only work in the approved Statement of Work, and work outside it can get the project removed.
 
-Until a revised SOW is approved, only fixes to docs, tests and existing bugs go to `main`. No new features.
+**In scope (D1–D4), Stellar Testnet only:**
 
-What already exists (built before approval, not funded): real-time task and escrow sync; the Testnet practice wallet, public verification ledger and CSV export; proof of work, the app-level dispute freeze and the `CONFIRM` release step; automated tests, clean installs and a walkthrough video.
+- **D1:** the Escrow v2 contract, its tests, and one Testnet proof for every way a payment can end.
+- **D2:** xBull and Albedo next to Varial (formerly Freighter); a confirmation screen, safety checks, and backup, restore and delete for the practice wallet; removing the server-held Testnet funding key.
+- **D3:** the app and the public payment list use the blockchain as the source of truth.
+- **D4:** v2 security checks in CI (`cargo clippy`, `cargo audit`, `npm audit`), a security write-up, a v2 dispute guide and a v2 walkthrough video.
 
-**Not planned now:** ratings or reputation profiles, Mainnet, fiat on/off-ramps, marketplace features, mobile apps. A new contract version (v2, with on-chain dispute and refund) is proposed in the revised SOW and will not be built unless it is approved.
+Current status, item by item: [`docs/SPRINT2_EVIDENCE.md`](docs/SPRINT2_EVIDENCE.md). Fixes to docs, tests and existing bugs are always welcome.
+
+**Out of scope for Sprint 2:** Mainnet, fiat on/off-ramps, passkey smart wallets, arbitration run by GigPay, more than one milestone per payment, ratings or reputation profiles, marketplace features, mobile apps, a third-party audit, and any marketing or user-number targets.
+
+Features built after Sprint 1 and before approval (real-time sync, the practice wallet, the public ledger and CSV export, proof of work, the app-level dispute freeze, the `CONFIRM` step, the first test suites and walkthrough video) are not part of this SOW and are not claimed as funded work.
 
 ## 5. Smart contract rules
 
-- Deployed contract (Testnet): `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`. Source: `contracts/gigpay_escrow`.
-- **Do not redeploy or change the deployed contract.** A new version needs an approved SOW and the Chapter Lead's approval.
+- **Escrow v2 (new escrows, Testnet):** `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB`. Source: `contracts/gigpay_escrow_v2`, tag `contract-v2`.
+- **Escrow v1 (kept only for escrows funded before the switch):** `CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`. Source: `contracts/gigpay_escrow`. The app creates no new escrows on it.
+- **Do not redeploy or change either deployed contract** without Mark's approval. A change outside the approved SOW also needs the Chapter Lead's approval.
 - **Do not run `node scripts/extend_contract_ttl.mjs --submit`.** Mark handles contract storage upkeep.
 - **Do not create Testnet escrows** from scripts or test wallets without asking. Every escrow shows up in the public ledger and in the on-chain counts. If testing needs one, its wallets must be added to the team lists in **both** `scripts/index_escrows.mjs` (`TEAM`) and `src/lib/ledgerIntegrity.js`, so they are excluded from outside-wallet counts.
-- Known limits (documented): the dispute freeze is enforced by the app and database, not the contract; the contract has no events or refund; all escrows share one storage entry with room for about 130 more. A v2 contract that addresses these is proposed in the revised SOW and will not be built until it is approved.
+- Known limits of v1 (documented): the dispute freeze is enforced by the app and database, not the contract; the contract has no events or refund; all escrows share one storage entry, with room for roughly 25 more on December 1, 2026.
+- Known limits of v2 (documented in `docs/DISPUTE_RESOLUTION.md`): there is no arbitrator in the app, so an open dispute with no agreement and no refund stays locked, with no automatic timeout. Neither contract has had a third-party audit.
 
 ## 6. Database (Supabase) rules
 
@@ -76,19 +85,20 @@ Also:
 
 | Area | Files |
 |---|---|
-| Wallet and contract calls | `src/lib/stellar.js` |
+| Wallet and contract calls | `src/lib/stellar.js` (shared and v1), `src/lib/escrowV2.js` (v2) |
+| Live v2 status and deadlines | `src/hooks/useEscrowV2State.js`, `src/components/EscrowLiveState.jsx`, `src/components/EscrowCountdown.jsx` |
 | Task state, sync, release flow | `src/context/TaskContext.jsx`, `src/lib/taskLifecycle.js` |
 | Client and freelancer screens | `src/pages/ClientDashboard.jsx`, `src/pages/FreelancerDashboard.jsx` |
 | Sign-in and practice wallet | `src/context/AuthContext.jsx`, `src/lib/practiceWalletBackup.js`, `src/components/PracticeWalletModal.jsx` |
 | Public ledger and CSV | `src/components/VerificationLedgerModal.jsx`, `src/lib/ledgerIntegrity.js` |
 | On-chain indexer | `scripts/index_escrows.mjs`, `src/data/onchainEscrows.json` |
-| Tests | `test/*.test.js` |
+| Tests | `test/*.test.js`, `src/__tests__/`, `contracts/*/src/test.rs` |
 | Evidence and rules | `docs/SPRINT2_EVIDENCE.md`, `EVIDENCE_TABLE.md`, `METRICS.md`, `docs/DISPUTE_RESOLUTION.md`, `PRIVACY.md` |
-| Proposed v2 contract spec (pending approval) | `docs/CONTRACT_V2_SPEC.md` |
+| Escrow v2 spec and deployment record | `docs/CONTRACT_V2_SPEC.md`, `DEPLOYED_CONTRACT.md`, `deployments/testnet-v2.json` |
 
 ## 10. Good places to help (ask before starting)
 
-Only fixes to docs, tests and existing bugs until a revised SOW is approved.
+Stay inside the approved Sprint 2 SOW (section 4). Fixes to docs, tests and existing bugs are the easiest place to start.
 
 - A test that times a newly funded task reaching the freelancer's feed in a second tab (closes the D1a measurement gap).
 - Accessibility fixes to existing screens (form labels, focus states, phone layouts).

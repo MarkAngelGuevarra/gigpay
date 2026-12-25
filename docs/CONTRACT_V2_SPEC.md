@@ -1,8 +1,8 @@
 # GigPay Escrow Contract v2 Architecture and Security Specification
 
 > [!IMPORTANT]
-> Status: Sprint 2 D1 Implementation In Progress (Testnet-Only; Not Yet Deployed).
-> `contracts/gigpay_escrow_v2/` implements the v2 Soroban contract (`soroban-sdk 22.0.8`, 25 exported WASM functions, 38 passing Rust tests including 300-escrow `persistent()` scale verification) under Sprint 2 Deliverable 1 (PR #7, PR #8, PR #9). Testnet deployment (PR #10) and frontend/wallet/RLS integration (D2–D3) are next. The live Testnet v1 contract (`CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`, `contracts/gigpay_escrow/src/lib.rs`, commit `ebb2a7a`) remains unchanged for existing v1 escrows.
+> Status: Deployed on Stellar Testnet at `CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB` (Sprint 2 D1; Testnet only).
+> `contracts/gigpay_escrow_v2/` implements the v2 Soroban contract (`soroban-sdk 22.0.8`, 25 exported WASM functions, 38 passing Rust tests including 300-escrow `persistent()` scale verification) under Sprint 2 Deliverable 1 (PR #7, PR #8, PR #9). The Testnet deployment (PR #10) and its transaction proofs are recorded in [`DEPLOYED_CONTRACT.md`](../DEPLOYED_CONTRACT.md); the app has funded new payments on v2 since PR #15 (December 23, 2026). The Testnet v1 contract (`CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3`, `contracts/gigpay_escrow/src/lib.rs`, commit `ebb2a7a`) remains unchanged for existing v1 escrows.
 
 ---
 
