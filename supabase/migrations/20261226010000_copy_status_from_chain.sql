@@ -164,6 +164,13 @@ begin
     fields := fields - 'freelancer_id';
   end if;
 
+  -- The job may clear a reason it read a moment ago. Text saved since then stays when it matches Stellar's fingerprint.
+  if fields ? 'dispute_reason' and saved.dispute_reason is not null
+     and encode(sha256(convert_to(btrim(saved.dispute_reason), 'UTF8')), 'hex')
+       = coalesce(fields ->> 'dispute_reason_hash', saved.dispute_reason_hash) then
+    fields := fields - 'dispute_reason';
+  end if;
+
   saved := jsonb_populate_record(saved, fields);
 
   update public.tasks t

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import * as StellarSdk from '@stellar/stellar-sdk';
 
 // Sprint 2 D3.4: tasks are routed to the escrow contract they were funded on.
@@ -440,6 +440,66 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     await waitFor(() => expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id }]));
     await waitFor(() => expect([ref.current.tasks[0].status, ref.current.tasks[0].on_chain_task_id]).toEqual(expected));
     expect(updates).toEqual([]);
+  });
+
+  it.each([
+    ['Failed', { status: 'Failed' }, /no money was locked/, 0],
+    ['open', { status: 'Available', on_chain_task_id: 9 }, /is confirmed on Stellar/, 1],
+  ])('tells the client once when a refresh finds the scheduled job already marked the payment %s', async (_name, found, message, left) => {
+    auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
+    auth.publicKey = CLIENT_WALLET;
+    const task = v2Task({ status: 'Confirming', on_chain_task_id: null, freelancer_id: null });
+    rows = [{ ...task, ...found }];
+    chainCopy = new Error('offline'); // only the refresh brings the answer
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await waitFor(() => expect(screen.getAllByText(message)).toHaveLength(1));
+    await act(async () => { await ref.current.refreshTasks(); });
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(ref.current.tasks).toHaveLength(left);
+  });
+
+  it('saves work links before asking for the copy, and again after it when they were refused', async () => {
+    rows = [v2Task()];
+    chainCopy = { status: 'Under Review' };
+    await setupMocks();
+    const { supabase } = await import('../lib/supabase.js');
+    const order = [];
+    const invoke = supabase.functions.invoke;
+    supabase.functions.invoke = vi.fn((...args) => { order.push('copy'); return invoke(...args); });
+    const from = supabase.from;
+    let refuse = false;
+    supabase.from = vi.fn((...args) => ({
+      ...from(...args),
+      update: () => {
+        order.push('links');
+        const data = refuse ? [] : [{ id: 'ok' }];
+        refuse = false;
+        return { eq: () => ({ select: () => Promise.resolve({ data, error: null }) }) };
+      },
+    }));
+    const ref = await mountTasks([v2Task()]);
+    const work = { githubPrUrl: 'https://github.com/x/y/pull/1', notes: 'first' };
+    await act(async () => { await ref.current.submitProofOfWork(v2Task().id, work); });
+    expect(order).toEqual(['links', 'copy']);
+
+    order.length = 0;
+    refuse = true;
+    await act(async () => { await ref.current.submitProofOfWork(v2Task().id, work); });
+    expect(order).toEqual(['links', 'copy', 'links']);
+  });
+
+  it('sends a v1 release link again when the shared record lacks it, and stops after three tries', async () => {
+    auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
+    auth.publicKey = CLIENT_WALLET;
+    const released = v1Task({ status: 'Completed', release_tx_hash: TX });
+    rows = [{ ...released, release_tx_hash: null }];
+    chainCopy = new Error('offline');
+    await setupMocks();
+    const ref = await mountTasks([released]);
+    for (let i = 0; i < 5; i++) await act(async () => { await ref.current.refreshTasks(); });
+    expect(copies).toEqual(Array(3).fill({ name: 'copy-escrow-status', taskId: released.id, txHash: TX }));
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Completed', release_tx_hash: TX });
   });
 
   it('shows a v2 cancel as Refunded and has the copy job save it', async () => {

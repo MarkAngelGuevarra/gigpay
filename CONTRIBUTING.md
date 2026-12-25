@@ -6,7 +6,7 @@ Thanks for helping. GigPay is a milestone escrow app for freelancers on the **St
 
 1. Node.js **20.19+ or 22.12+** (Vite 8 engine requirement; CI uses Node 22).
 2. `npm ci`
-3. Copy `.env.example` to `.env` for shared pilot testing, or use `.env.local` for local Supabase (`npx supabase start`) and local Stellar Quickstart without touching live Testnet or production. Only the Supabase URL, publishable anon key, and network settings belong in frontend env files. Never ask for, use, or commit a service-role key or secret seed.
+3. Copy `.env.example` to `.env` for shared pilot testing, or use `.env.local` for local Supabase (`npx supabase start`) and local Stellar Quickstart without touching live Testnet or production. Payments on a local Stellar network show on the device that made them, but their shared record stays "Confirming": the copy job (`supabase/functions/copy-escrow-status`) reads only the published Testnet contracts. Only the Supabase URL, publishable anon key, and network settings belong in frontend env files. Never ask for, use, or commit a service-role key or secret seed.
 4. `npm run dev` to run the app, `npm test` and `npm run test:unit` for the tests, `npm run lint` and `npm run typecheck` for static checks, `npm run build` for a production build.
 
 Everything runs on **Testnet with practice XLM**. Nothing in this project may touch Mainnet or real money.
@@ -19,7 +19,7 @@ Everything runs on **Testnet with practice XLM**. Nothing in this project may to
 
 ## 3. Before you open a PR
 
-- `npm test` passes: **92 tests in 7 suites**, and `npm run test:unit` passes **302 Vitest tests in 26 files**, all offline. If you add or remove tests, keep counts aligned across `README.md`, `SETUP_VERIFICATION.md`, `TESTING.md`, and `CLEAN_INSTALL_LOGS.md` (while preserving dated historical evidence snapshots).
+- `npm test` passes: **92 tests in 7 suites**, and `npm run test:unit` passes **306 Vitest tests in 26 files**, all offline. If you add or remove tests, keep counts aligned across `README.md`, `SETUP_VERIFICATION.md`, `TESTING.md`, and `CLEAN_INSTALL_LOGS.md` (while preserving dated historical evidence snapshots).
 - `npm run lint` (`0` errors, `0` warnings) and `npm run typecheck` pass.
 - `npm run build` succeeds.
 - When changing migrations under `supabase/migrations/`, run `npx supabase db reset` locally and verify `npm run test:db`.

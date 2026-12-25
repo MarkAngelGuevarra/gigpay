@@ -568,6 +568,14 @@ BEGIN
   -- A dispute raised outside the app, its end, and a slow old read arriving late
   saved := public.apply_chain_copy(t_id, 120, jsonb_build_object('status', 'Disputed', 'disputed_at', '2026-12-26T01:00:00.000Z', 'disputed_by_wallet', w_free, 'dispute_reason_hash', repeat('9', 64)));
   IF saved.status <> 'Disputed' OR saved.disputed_by_wallet <> w_free THEN RAISE EXCEPTION 'The outside dispute was not saved'; END IF;
+
+  -- A run that read the row before the reason was saved can't erase it; a text that isn't the one on Stellar is cleared
+  UPDATE public.tasks SET dispute_reason = 'Wrong file' WHERE id = t_id;
+  saved := public.apply_chain_copy(t_id, 121, jsonb_build_object('dispute_reason', null, 'dispute_reason_hash', encode(sha256('Wrong file'), 'hex')));
+  IF saved.dispute_reason IS DISTINCT FROM 'Wrong file' THEN RAISE EXCEPTION 'A late run erased the dispute reason'; END IF;
+  saved := public.apply_chain_copy(t_id, 122, jsonb_build_object('dispute_reason', null, 'dispute_reason_hash', repeat('8', 64)));
+  IF saved.dispute_reason IS NOT NULL THEN RAISE EXCEPTION 'A reason from another pause was kept'; END IF;
+
   saved := public.apply_chain_copy(t_id, 130, '{"status":"In Progress","dispute_resolved_at":"2026-12-26T02:00:00.000Z"}');
   saved := public.apply_chain_copy(t_id, 125, '{"status":"Disputed"}');
   IF saved.status <> 'In Progress' OR saved.chain_ledger <> 130 THEN RAISE EXCEPTION 'An old read replaced a newer one: %', saved.status; END IF;

@@ -17,7 +17,7 @@ npm ci              # installs exactly the versions in package-lock.json
 npm run lint        # ESLint across src/ and test/
 npm run typecheck   # tsc --noEmit verification
 npm test            # 92 offline tests in 7 suites
-npm run test:unit   # 302 Vitest unit and RTL component tests
+npm run test:unit   # 306 Vitest unit and RTL component tests
 npm run build       # production build into dist/
 npm run dev         # optional: local app at http://localhost:5173
 ```

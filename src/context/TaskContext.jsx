@@ -41,6 +41,7 @@ import { emitEscrowV2Refresh } from '../hooks/useEscrowV2State';
 
 export const TASK_REFRESH_INTERVAL_MS = 10000;
 const ATTACH_TRIES = 3;
+const RELEASE_LINK_TRIES = 3;
 
 const TaskContext = createContext();
 
@@ -191,6 +192,7 @@ export const TaskProvider = ({ children }) => {
   // the transaction can't arrive anymore, so they are only hidden here.
   const unsentTaskIdsRef = useRef(new Set());
   const attachTriesRef = useRef(new Map());
+  const releaseLinkTriesRef = useRef(new Map());
 
   // Raw stored ledger records (filtering out any unverified demo/simulated hashes)
   const [storedLedgerRecords, setStoredLedgerRecords] = useState(() => {
@@ -452,6 +454,36 @@ export const TaskProvider = ({ children }) => {
     };
   }, []);
 
+  // The answer for a payment this device still shows as "Confirming". It can come from the check below, or from the
+  // scheduled copy job through a refresh; the client is told either way, and only once.
+  const settleFunding = (saved) => {
+    const t = tasksRef.current.find((x) => x.id === saved?.id);
+    if (!t || t.status !== 'Confirming' || !saved.status || saved.status === 'Confirming') return;
+    if (t.client_id !== userRef.current?.id || !isConfirmedTxHash(t.tx_hash) || confirmingInFlightRef.current.has(t.id)) return;
+    restoreTask(sanitizeTaskRecord({ ...t, ...saved }));
+    if (saved.status === 'Failed') {
+      addToast(`"${t.title}" didn't go through on Stellar, so no money was locked. You can create it again.`, 'warning');
+      return;
+    }
+    addLedgerRecord(labelLedgerRecord({
+      id: 'tx-fund-' + t.tx_hash.slice(0, 12),
+      taskId: t.title,
+      method: 'fund_task',
+      amount: `${t.amount} XLM`,
+      contractId: resolveTaskContractId(t) || GIGPAY_ESCROW_CONTRACT_ID,
+      clientWallet: t.client_wallet || null,
+      freelancerWallet: t.freelancer_wallet || null,
+      txHash: t.tx_hash,
+      status: 'Escrow Locked',
+      timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC',
+      explorerUrl: buildExplorerTxUrl(t.tx_hash)
+    }));
+    emitBalanceRefresh();
+    addToast(`"${t.title}" is confirmed on Stellar and open for your freelancer.`, 'success');
+  };
+  const settleFundingRef = useRef(settleFunding);
+  settleFundingRef.current = settleFunding;
+
   // 2b. Resolve escrows whose funding was sent but not confirmed while the client waited ("Confirming").
   // The copy job checks the funding transaction on Stellar and opens the task with its escrow number, or marks it
   // Failed once it is certain that no money was locked. Asked here too, so the client doesn't wait for its next run.
@@ -472,34 +504,13 @@ export const TaskProvider = ({ children }) => {
         const { task: saved, error } = await requestChainCopy(t.id);
         if (cancelled || confirmingInFlightRef.current.has(t.id)) break;
         if (error) console.warn('[GigPay] Confirming-task check notice:', error?.message || error);
-        if (!saved || saved.status === 'Confirming') continue;
-        restoreTask(sanitizeTaskRecord({ ...t, ...saved }));
-        if (saved.status === 'Failed') {
-          addToast(`"${t.title}" didn't go through on Stellar, so no money was locked. You can create it again.`, 'warning');
-          continue;
-        }
-        addLedgerRecord(labelLedgerRecord({
-          id: 'tx-fund-' + t.tx_hash.slice(0, 12),
-          taskId: t.title,
-          method: 'fund_task',
-          amount: `${t.amount} XLM`,
-          contractId: resolveTaskContractId(t) || GIGPAY_ESCROW_CONTRACT_ID,
-          clientWallet: t.client_wallet || null,
-          freelancerWallet: t.freelancer_wallet || null,
-          txHash: t.tx_hash,
-          status: 'Escrow Locked',
-          timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC',
-          explorerUrl: buildExplorerTxUrl(t.tx_hash)
-        }));
-        emitBalanceRefresh();
-        addToast(`"${t.title}" is confirmed on Stellar and open for your freelancer.`, 'success');
+        settleFundingRef.current(saved);
       }
       running = false;
     };
     check();
     const timer = setInterval(check, 15000);
     return () => { cancelled = true; clearInterval(timer); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmingKey]);
 
   // 2c. The copy job attaches the freelancer's account once the contract says their wallet accepted. If that request
@@ -519,6 +530,22 @@ export const TaskProvider = ({ children }) => {
   };
   const attachAcceptedTasksRef = useRef(attachAcceptedTasks);
   attachAcceptedTasksRef.current = attachAcceptedTasks;
+
+  // 2d. The v1 contract emits no events, so the job can't find a v1 release link by itself. This device still knows the
+  // transaction it released with; if the shared row lacks it, ask again with it. The job checks that it is that release.
+  const sendMissingReleaseLinks = (rows) => {
+    rows
+      .filter((row) => !isV2Task(row) && !row.release_tx_hash)
+      .forEach(async (row) => {
+        const hash = tasksRef.current.find((t) => t.id === row.id && t.status === 'Completed')?.release_tx_hash;
+        const tries = releaseLinkTriesRef.current.get(row.id) || 0;
+        if (!isConfirmedTxHash(hash) || tries >= RELEASE_LINK_TRIES) return;
+        releaseLinkTriesRef.current.set(row.id, tries + 1);
+        await copyFromChainRef.current(row.id, hash);
+      });
+  };
+  const sendMissingReleaseLinksRef = useRef(sendMissingReleaseLinks);
+  sendMissingReleaseLinksRef.current = sendMissingReleaseLinks;
 
   // 3. Database Fetch & Supabase Realtime Pipeline
   // Phones drop the Realtime websocket whenever a student switches to the camera (to scan the invite QR) or a
@@ -615,9 +642,11 @@ export const TaskProvider = ({ children }) => {
             return false;
           }
           if (Array.isArray(data)) {
+            data.forEach((row) => settleFundingRef.current(row));
             const scoped = data.filter((t) => isMatchingContract(t) && t.status !== 'Failed');
             updateTasksAndCacheRef.current(scoped, { pruneMissing: true, keepRecentlyCreatedSince: fetchStartedAt });
             attachAcceptedTasksRef.current(scoped);
+            sendMissingReleaseLinksRef.current(scoped);
           }
           return true;
         } catch (err) {
@@ -658,6 +687,7 @@ export const TaskProvider = ({ children }) => {
             }
           } else if (payload.eventType === 'UPDATE') {
             if (isMatchingContract(payload.new)) {
+              settleFundingRef.current(payload.new);
               if (payload.new?.status === 'Failed') {
                 removeTaskRef.current(payload.new.id);
               } else {
@@ -982,8 +1012,11 @@ export const TaskProvider = ({ children }) => {
       }
       emitEscrowV2Refresh(task.on_chain_task_id);
       updateTasksAndCache((prev) => prev.map(t => t.id === id ? { ...t, ...proofData, proof_hash: proofHashHex } : t));
+      // The links go first: they must not wait for the copy, and once a payment is released they can't be added. They are
+      // refused while the freelancer's account isn't attached yet; the copy attaches it, so they are saved again after it.
+      const firstSaveError = await saveOwnText(id, deliverables);
       const v2CopyError = await copyFromChain(id, submission?.hash);
-      const v2ProofError = (await saveOwnText(id, deliverables)) || v2CopyError;
+      const v2ProofError = (firstSaveError && await saveOwnText(id, deliverables)) || v2CopyError;
       if (v2ProofError) {
         // Stellar already has the submission, so keep it on screen; only the shared record is behind.
         console.warn("Supabase v2 proof update notice:", v2ProofError);
