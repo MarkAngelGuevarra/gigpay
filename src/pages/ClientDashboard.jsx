@@ -781,7 +781,7 @@ const ClientDashboard = () => {
                       {isV2 ? 'Paused on Stellar (dispute)' : 'Release paused (app-level, disputed)'}
                     </div>
                     <div className="mt-1.5 text-[var(--text-primary)]">
-                      <strong>Reason:</strong> {task.dispute_reason || 'Not recorded'}
+                      <strong>Reason:</strong> {dispute.reasonText}
                     </div>
                     <div data-testid="dispute-metadata" className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
                       <strong>Disputed:</strong> {dispute.raisedAt || 'time not recorded'} by {dispute.raisedBy}

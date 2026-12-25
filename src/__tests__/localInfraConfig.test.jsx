@@ -263,7 +263,7 @@ describe('Phase 1B local Supabase schema and Stellar parameterization', () => {
     const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
 
     expect(configToml).toContain('project_id = "gigpay"');
-    expect(configToml).not.toContain('[functions.');
+    expect(configToml.match(/^\[functions\..*\]/gm)).toEqual(['[functions.copy-escrow-status]']);
     expect(configToml).toContain('enable_confirmations = false');
     expect(configToml).toContain('enabled = true');
 

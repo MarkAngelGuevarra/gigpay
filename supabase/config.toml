@@ -10,7 +10,7 @@ max_rows = 1000
 [db]
 port = 54322
 shadow_port = 54320
-major_version = 15
+major_version = 17
 
 [db.seed]
 enabled = true
@@ -31,10 +31,18 @@ enable_signup = true
 enable_anonymous_sign_ins = false
 
 [auth.email]
-enabled = true
+enable_signup = true
 double_confirm_changes = true
 enable_confirmations = false
 
 [realtime]
 enabled = true
 
+# GigPay stores no files.
+[storage]
+enabled = false
+
+# The scheduled run has no signed-in user, so the function checks the caller itself (handler.js).
+[functions.copy-escrow-status]
+verify_jwt = false
+import_map = "./functions/copy-escrow-status/deno.json"

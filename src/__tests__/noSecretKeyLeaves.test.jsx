@@ -249,13 +249,23 @@ describe('No server or repository holds a secret key', () => {
 
   it('no server code can sign for Stellar, and the funding key is removed for good', () => {
     const server = files.filter((file) => /^(supabase|api)\//.test(file));
-    const signing = /stellar-sdk|stellar-base|fromSecret|Keypair|vault\.create_secret/;
+    const signing = /fromSecret|Keypair|new TransactionBuilder|\.sign\w*\(|(send|simulate|prepare)Transaction|vault\.create_secret/;
     expect(server.filter((file) => signing.test(read(file)))).toEqual([]);
+
+    // The copy job (Sprint 2 D3) reads the contracts: one file, and only with these read-only Stellar RPC methods.
+    const job = 'supabase/functions/copy-escrow-status';
+    const usesStellar = (file) => /stellar-(sdk|base)|soroban-rpc/.test(read(file));
+    expect(server.filter(usesStellar).sort()).toEqual([`${job}/deno.json`, `${job}/stellarReader.js`]);
+    const rpcMethods = [...read(`${job}/stellarReader.js`).matchAll(/\bcall\('(\w+)'/g)].map((found) => found[1]);
+    expect([...new Set(rpcMethods)].sort()).toEqual(['getEvents', 'getHealth', 'getLedgerEntries', 'getTransaction']);
 
     const removal = 'supabase/migrations/20261224090000_remove_practice_wallet_funding_pool.sql';
     expect(server).toContain(removal);
     const later = server.filter((file) => file > removal && file.startsWith('supabase/migrations/'));
     expect(later.filter((file) => /decrypted_secrets|pool_secret/.test(read(file)))).toEqual([]);
-    expect(files.filter((file) => file.startsWith('src/') && !file.includes('__tests__') && /functions\s*\.\s*invoke\(/.test(read(file)))).toEqual([]);
+    // The app calls one server function. It sends a payment's id and a public transaction hash, nothing else.
+    expect(files.filter((file) => file.startsWith('src/') && !file.includes('__tests__') && /functions\s*\.\s*invoke\(/.test(read(file))))
+      .toEqual(['src/lib/chainCopy.js']);
+    expect(read('src/lib/chainCopy.js')).toContain('body: { taskId, ...(isConfirmedTxHash(txHash) ? { txHash } : {}) }');
   });
 });

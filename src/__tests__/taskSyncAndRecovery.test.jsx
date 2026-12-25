@@ -238,6 +238,7 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
 
     const recoveredRelHash = 'e'.repeat(64);
     const writes = [];
+    const invokeSpy = vi.fn(async () => ({ data: { task: { ...alreadyRow, status: 'Completed', chain_ledger: 9 }, problem: null }, error: null }));
     const approveSpy = vi.fn().mockResolvedValue({
       success: true,
       alreadyReleased: true,
@@ -249,7 +250,6 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
     vi.doMock('../lib/stellar.js', () => ({
       ...actualStellar,
       submitApproveTask: approveSpy,
-      getFundTaskOutcome: vi.fn().mockResolvedValue({ status: 'NOT_FOUND' }),
     }));
 
     vi.doMock('../lib/supabase.js', () => ({
@@ -288,7 +288,7 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
         }),
         channel: vi.fn(() => ({ on: function () { return this; }, subscribe: function () { return this; } })),
         removeChannel: vi.fn(),
-        functions: { invoke: vi.fn() },
+        functions: { invoke: invokeSpy },
       },
     }));
 
@@ -328,7 +328,9 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
     });
     expect(out.alreadyReleased).toBe(true);
     expect(out.hash).toBe(recoveredRelHash);
-    expect(writes.some((w) => w.release_tx_hash === recoveredRelHash && w.status === 'Completed')).toBe(true);
+    expect(writes).toEqual([]);
+    expect(invokeSpy).toHaveBeenCalledWith('copy-escrow-status', expect.objectContaining({ body: { taskId: alreadyRow.id, txHash: recoveredRelHash } }));
+    expect(latestTasks.tasks.find((t) => t.id === alreadyRow.id)).toMatchObject({ status: 'Completed', release_tx_hash: recoveredRelHash });
   });
 
   it('handles addTask notSent failures cleanly, skips in-flight Confirming tasks in resolver 2b, catches 0-row writeTask, rejects non-https PoW, and fails closed on dispute DB error', async () => {
@@ -361,14 +363,16 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
 
     const actualStellar = await vi.importActual('../lib/stellar.js');
     const approveSpy = vi.fn().mockResolvedValue({ success: true, hash: 'f'.repeat(64) });
-    const getOutcomeSpy = vi.fn().mockResolvedValue({ status: 'SUCCESS', onChainTaskId: 99 });
+    const invokeSpy = vi.fn(async (_name, { body }) => ({
+      data: { task: { id: body.taskId, status: 'Available', on_chain_task_id: 55, chain_ledger: 9 }, problem: null },
+      error: null,
+    }));
 
     vi.doMock('../lib/stellar.js', () => ({
       ...actualStellar,
       // This case drives the v1 fund_task recovery path (notSent / Confirming / 0-row writes), so it pins
       // the build to Escrow v1; the default is Escrow v2 since the PR #15 cutover.
       GIGPAY_ESCROW_CONTRACT_ID: actualStellar.V1_ESCROW_CONTRACT_ID,
-      getFundTaskOutcome: getOutcomeSpy,
       submitApproveTask: approveSpy,
       submitFundTask: vi.fn(async (_args, { onSigned }) => {
         fundAttempt++;
@@ -429,7 +433,7 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
         }),
         channel: vi.fn(() => ({ on: function () { return this; }, subscribe: function () { return this; } })),
         removeChannel: vi.fn(),
-        functions: { invoke: vi.fn() },
+        functions: { invoke: invokeSpy },
       },
     }));
 
@@ -459,11 +463,11 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
       expect(latestTasks.tasks).toHaveLength(1);
     });
 
-    // 1. notSent error marks temp task Failed in DB, removes it locally, and keeps invite payout intact
+    // 1. notSent error removes the temp task here, writes no status, and keeps invite payout intact
     await expect(
       latestTasks.addTask({ title: 'Declined Fund', amount: '5', freelancer_wallet: FREELANCER_KEY })
     ).rejects.toThrow(/User rejected/);
-    expect(writes.some((w) => w.status === 'Failed')).toBe(true);
+    expect(writes.filter((w) => 'status' in w)).toEqual([]);
     expect(latestTasks.tasks.map((t) => t.id)).toEqual([inProgressId]);
     expect(peekInvitePayout()).toBe(FREELANCER_KEY);
 
@@ -473,12 +477,16 @@ describe('Phase 2 Slice 2: taskLifecycle merges, deletion sync, dispute prefligh
       inflightAddPromise = latestTasks.addTask({ title: 'Racing Fund', amount: '6', freelancer_wallet: FREELANCER_KEY });
       await new Promise((r) => setTimeout(r, 30));
     });
-    expect(getOutcomeSpy).not.toHaveBeenCalled();
+    expect(invokeSpy).not.toHaveBeenCalled();
 
     await act(async () => {
       resolveSlowFundTx({ success: true, hash: '2'.repeat(64), onChainTaskId: 55, freelancerAddress: FREELANCER_KEY });
       await inflightAddPromise;
     });
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    expect(invokeSpy.mock.calls[0][1].body.txHash).toBe('2'.repeat(64));
+    expect(writes.filter((w) => 'status' in w)).toEqual([]);
+    expect(latestTasks.tasks.find((t) => t.title === 'Racing Fund')).toMatchObject({ status: 'Available', on_chain_task_id: 55 });
 
     // 3. submitProofOfWork rejects non-https URLs and propagates 0-row writeTask failure
     await expect(

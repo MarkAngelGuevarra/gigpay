@@ -2,10 +2,11 @@ import { createContext, useState, useContext, useEffect, useMemo, useRef } from 
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
-import { requestWalletSignature, submitFundTask, submitApproveTask, getFundTaskOutcome, resolveConfirmingFunding, statusAfterDisputeResolved, GIGPAY_ESCROW_CONTRACT_ID, V1_ESCROW_CONTRACT_ID, STELLAR_NETWORK_NAME, isValidStellarAddress, buildExplorerTxUrl, isStaticTestnetSnapshotEnabled, resolveTaskContractId, parseXlmToStroops } from '../lib/stellar';
+import { requestWalletSignature, submitFundTask, submitApproveTask, statusAfterDisputeResolved, GIGPAY_ESCROW_CONTRACT_ID, V1_ESCROW_CONTRACT_ID, STELLAR_NETWORK_NAME, isValidStellarAddress, buildExplorerTxUrl, isStaticTestnetSnapshotEnabled, resolveTaskContractId, parseXlmToStroops } from '../lib/stellar';
 import { isNonEvidenceHash, buildCompletedTaskLedgerRow, labelLedgerRecord, dedupeLedgerByTxHash } from '../lib/ledgerIntegrity';
 import onchainEscrows from '../data/onchainEscrows.json';
-import { mergeTaskRecords, isDisputeActive, safeHttpsUrl } from '../lib/taskLifecycle';
+import { mergeTaskRecords, isDisputeActive, safeHttpsUrl, v1Stage } from '../lib/taskLifecycle';
+import { requestChainCopy } from '../lib/chainCopy';
 import { isOfflineDemoEnabled } from '../lib/env';
 import {
   submitV2FundTask,
@@ -22,7 +23,6 @@ import {
   submitV2AcceptSettlement,
   submitV2ClaimPayout,
   hashPayloadToBytes32,
-  findFundedV2EscrowId,
   buildV2Deadlines,
 } from '../lib/escrowV2';
 import {
@@ -40,6 +40,7 @@ import {
 import { emitEscrowV2Refresh } from '../hooks/useEscrowV2State';
 
 export const TASK_REFRESH_INTERVAL_MS = 10000;
+const ATTACH_TRIES = 3;
 
 const TaskContext = createContext();
 
@@ -109,8 +110,10 @@ const VERIFIED_TASK_ONCHAIN_MAP = {};
 
 const isUnverifiedDemoHash = isNonEvidenceHash;
 
-const sanitizeTaskRecord = (t) => {
-  if (!t) return t;
+const sanitizeTaskRecord = (raw) => {
+  if (!raw) return raw;
+  const stage = isV2Task(raw) ? raw.status : v1Stage(raw);
+  const t = stage === raw.status ? raw : { ...raw, status: stage };
   const mapped = VERIFIED_TASK_ONCHAIN_MAP[t.id];
   if (mapped) {
     const cleanHash = mapped.releaseHash || mapped.txHash;
@@ -184,6 +187,10 @@ export const TaskProvider = ({ children }) => {
   const publicKeyRef = useRef(publicKey);
   publicKeyRef.current = publicKey;
   const confirmingInFlightRef = useRef(new Set());
+  // Tasks whose payment was signed but never sent. Their saved row stays "Confirming" until the copy job is sure
+  // the transaction can't arrive anymore, so they are only hidden here.
+  const unsentTaskIdsRef = useRef(new Set());
+  const attachTriesRef = useRef(new Map());
 
   // Raw stored ledger records (filtering out any unverified demo/simulated hashes)
   const [storedLedgerRecords, setStoredLedgerRecords] = useState(() => {
@@ -203,9 +210,10 @@ export const TaskProvider = ({ children }) => {
   // Authoritative snapshots (pruneMissing) prune tasks removed from the server except very recently created local rows.
   const mergeTaskLists = (currentList, incomingList, { pruneMissing = false, keepRecentlyCreatedSince = 0 } = {}) => {
     const taskMap = new Map();
+    const isListed = (t) => t && !RETIRED_SEED_TASK_IDS.has(t.id) && !unsentTaskIdsRef.current.has(t.id) && isMatchingContract(t);
 
     (incomingList || [])
-      .filter((t) => t && !RETIRED_SEED_TASK_IDS.has(t.id) && isMatchingContract(t))
+      .filter(isListed)
       .forEach((rawT) => {
         const t = sanitizeTaskRecord(rawT);
         const key = t.id || t.title;
@@ -213,7 +221,7 @@ export const TaskProvider = ({ children }) => {
       });
 
     (currentList || [])
-      .filter((t) => t && !RETIRED_SEED_TASK_IDS.has(t.id) && isMatchingContract(t))
+      .filter(isListed)
       .forEach((rawT) => {
         const t = sanitizeTaskRecord(rawT);
         const key = t.id || t.title;
@@ -324,6 +332,26 @@ export const TaskProvider = ({ children }) => {
     }
   };
 
+  // A payment's status is never written by the app. After Stellar confirms an action, this asks the copy job to
+  // read the escrow and save what it finds. Returns null once the shared record is up to date, or the error.
+  // The job also runs every minute, so after an error the record is only late.
+  const copyFromChain = async (id, txHash = null) => {
+    if (!isUuid(id) || isOfflineOrSimulationSession(userRef.current)) return null;
+    const { task: saved, error } = await requestChainCopy(id, txHash);
+    if (saved) updateTasksAndCache((prev) => prev.map((t) => (t.id === id ? { ...t, ...saved } : t)));
+    return error || null;
+  };
+  const copyFromChainRef = useRef(copyFromChain);
+  copyFromChainRef.current = copyFromChain;
+
+  // Links, notes and dispute reasons are the user's own words, so the app saves them itself. They stay on screen
+  // even when saving fails, because Stellar already has the action they belong to.
+  const saveOwnText = async (id, fields) => {
+    const error = await writeTask(id, fields);
+    updateTasksAndCache((prev) => prev.map((t) => (t.id === id ? { ...t, ...fields } : t)));
+    return error;
+  };
+
   const addLedgerRecord = (record) => {
     setStoredLedgerRecords((prev) => {
       const updated = [record, ...prev.filter(r => r.id !== record.id && r.txHash !== record.txHash)];
@@ -425,67 +453,46 @@ export const TaskProvider = ({ children }) => {
   }, []);
 
   // 2b. Resolve escrows whose funding was sent but not confirmed while the client waited ("Confirming").
-  // The chain is the source of truth (see resolveConfirmingFunding): SUCCESS opens the task, with its escrow
-  // ID looked up when the RPC returned none; FAILED, or still unknown after 5 minutes, marks it Failed.
+  // The copy job checks the funding transaction on Stellar and opens the task with its escrow number, or marks it
+  // Failed once it is certain that no money was locked. Asked here too, so the client doesn't wait for its next run.
   const confirmingKey = tasks
-    .filter((t) => t.status === 'Confirming' && t.client_id === user?.id && /^[0-9a-f]{64}$/.test(t.tx_hash || ''))
+    .filter((t) => t.status === 'Confirming' && t.client_id === user?.id && isConfirmedTxHash(t.tx_hash))
     .map((t) => t.id)
     .join(',');
   useEffect(() => {
     if (!confirmingKey || isOfflineDemoEnabled()) return undefined;
     let cancelled = false;
-    let running = false; // the escrow ID lookup can outlast the 15s interval
+    let running = false; // one check can outlast the 15s interval
     const check = async () => {
       if (running) return;
       running = true;
       const confirmingIds = confirmingKey.split(',');
       for (const t of tasksRef.current.filter((x) => confirmingIds.includes(x.id))) {
         if (confirmingInFlightRef.current.has(t.id)) continue;
-        try {
-          const outcome = await getFundTaskOutcome(t.tx_hash);
-          if (cancelled || confirmingInFlightRef.current.has(t.id)) break;
-          // A v2 escrow whose ID the RPC didn't return is looked up on the v2 contract, never on v1.
-          const fields = await resolveConfirmingFunding(
-            t,
-            outcome,
-            isV2Task(t) ? { findEscrowId: (args) => findFundedV2EscrowId(args) } : undefined
-          );
-          if (cancelled || confirmingInFlightRef.current.has(t.id)) break;
-          if (!fields) continue;
-          const { is_simulated: _local, escrowIdUnknown, ...dbFields } = fields;
-          const confirmWriteError = await writeTask(t.id, dbFields);
-          if (confirmWriteError) {
-            console.warn('[GigPay] Confirming-task DB write notice:', confirmWriteError);
-            addToast(`"${t.title}" update couldn't sync to the database yet; retrying automatically.`, 'warning');
-            continue;
-          }
-          const explorerUrl = fields.status === 'Available' ? buildExplorerTxUrl(t.tx_hash) : t.explorer_url;
-          restoreTask({ ...t, ...dbFields, is_simulated: fields.is_simulated ?? t.is_simulated, explorer_url: explorerUrl });
-          if (fields.status === 'Available') {
-            addLedgerRecord(labelLedgerRecord({
-              id: 'tx-fund-' + t.tx_hash.slice(0, 12),
-              taskId: t.title,
-              method: 'fund_task',
-              amount: `${t.amount} XLM`,
-              contractId: resolveTaskContractId(t) || GIGPAY_ESCROW_CONTRACT_ID,
-              clientWallet: t.client_wallet || null,
-              freelancerWallet: t.freelancer_wallet || null,
-              txHash: t.tx_hash,
-              status: 'Escrow Locked',
-              timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC',
-              explorerUrl
-            }));
-            emitBalanceRefresh();
-          }
-          addToast(fields.status !== 'Available'
-            ? `"${t.title}" didn't go through on Stellar, so no money was locked. You can create it again.`
-            : escrowIdUnknown
-              ? `"${t.title}" is confirmed on Stellar and open for your freelancer, but GigPay couldn't read its escrow number, so Release won't work yet. Please don't lock funds again; send the GigPay team this transaction: ${t.tx_hash.slice(0, 12)}…`
-              : `"${t.title}" is confirmed on Stellar and open for your freelancer.`,
-          fields.status === 'Available' && !escrowIdUnknown ? 'success' : 'warning');
-        } catch (err) {
-          console.warn('[GigPay] Confirming-task check notice:', err?.message || err);
+        const { task: saved, error } = await requestChainCopy(t.id);
+        if (cancelled || confirmingInFlightRef.current.has(t.id)) break;
+        if (error) console.warn('[GigPay] Confirming-task check notice:', error?.message || error);
+        if (!saved || saved.status === 'Confirming') continue;
+        restoreTask(sanitizeTaskRecord({ ...t, ...saved }));
+        if (saved.status === 'Failed') {
+          addToast(`"${t.title}" didn't go through on Stellar, so no money was locked. You can create it again.`, 'warning');
+          continue;
         }
+        addLedgerRecord(labelLedgerRecord({
+          id: 'tx-fund-' + t.tx_hash.slice(0, 12),
+          taskId: t.title,
+          method: 'fund_task',
+          amount: `${t.amount} XLM`,
+          contractId: resolveTaskContractId(t) || GIGPAY_ESCROW_CONTRACT_ID,
+          clientWallet: t.client_wallet || null,
+          freelancerWallet: t.freelancer_wallet || null,
+          txHash: t.tx_hash,
+          status: 'Escrow Locked',
+          timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC',
+          explorerUrl: buildExplorerTxUrl(t.tx_hash)
+        }));
+        emitBalanceRefresh();
+        addToast(`"${t.title}" is confirmed on Stellar and open for your freelancer.`, 'success');
       }
       running = false;
     };
@@ -494,6 +501,24 @@ export const TaskProvider = ({ children }) => {
     return () => { cancelled = true; clearInterval(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmingKey]);
+
+  // 2c. The copy job attaches the freelancer's account once the contract says their wallet accepted. If that request
+  // was lost, or they accepted outside GigPay, the shared row has no freelancer yet and their links couldn't be saved.
+  const attachAcceptedTasks = (rows) => {
+    const wallet = publicKeyRef.current;
+    if (!wallet) return;
+    rows
+      .filter((t) => isV2Task(t) && !t.freelancer_id && t.freelancer_wallet === wallet
+        && ['In Progress', 'Under Review', 'Disputed'].includes(t.status)
+        && (attachTriesRef.current.get(t.id) || 0) < ATTACH_TRIES)
+      .forEach(async (t) => {
+        attachTriesRef.current.set(t.id, (attachTriesRef.current.get(t.id) || 0) + 1);
+        const error = await copyFromChainRef.current(t.id);
+        if (!error) attachTriesRef.current.set(t.id, ATTACH_TRIES); // answered: no need to ask on every refresh
+      });
+  };
+  const attachAcceptedTasksRef = useRef(attachAcceptedTasks);
+  attachAcceptedTasksRef.current = attachAcceptedTasks;
 
   // 3. Database Fetch & Supabase Realtime Pipeline
   // Phones drop the Realtime websocket whenever a student switches to the camera (to scan the invite QR) or a
@@ -592,6 +617,7 @@ export const TaskProvider = ({ children }) => {
           if (Array.isArray(data)) {
             const scoped = data.filter((t) => isMatchingContract(t) && t.status !== 'Failed');
             updateTasksAndCacheRef.current(scoped, { pruneMissing: true, keepRecentlyCreatedSince: fetchStartedAt });
+            attachAcceptedTasksRef.current(scoped);
           }
           return true;
         } catch (err) {
@@ -775,10 +801,8 @@ export const TaskProvider = ({ children }) => {
         if (savedBeforeSend) {
           if (fundErr?.notSent || fundErr?.onChainFailed) {
             // Definitively rejected or failed on-chain: no money locked; remove the temporary card cleanly.
-            const failWriteError = await writeTask(generatedId, { status: 'Failed' });
-            if (failWriteError) {
-              console.warn("Supabase failed-status update notice:", failWriteError);
-            }
+            // The copy job marks the saved row Failed after checking Stellar itself.
+            unsentTaskIdsRef.current.add(generatedId);
             removeTask(generatedId);
             throw fundErr;
           }
@@ -835,52 +859,38 @@ export const TaskProvider = ({ children }) => {
         }));
       }
 
-      if (savedBeforeSend) {
-        // Already saved before sending: fill in the confirmed escrow details.
-        // tx_hash and the wallets were written before sending and are write-once in the database (guard
-        // trigger), so only fields that are new here are sent.
-        const currentExisting = tasksRef.current.find((t) => t.id === generatedId);
-        if (!(isPending && currentExisting?.status === 'Available')) {
-          const fields = { status: newTask.status, explorer_url: explorerUrl };
-          if (newTask.on_chain_task_id) fields.on_chain_task_id = newTask.on_chain_task_id;
-          if (!savedBeforeSend.client_wallet && isRealStellarAddress(resolvedClientWallet)) fields.client_wallet = resolvedClientWallet;
-          if (!savedBeforeSend.freelancer_wallet && isRealStellarAddress(recipientWallet)) fields.freelancer_wallet = recipientWallet;
-          const updateError = await writeTask(generatedId, fields);
-          if (updateError) {
-            console.warn("Supabase update notice (escrow confirmed):", updateError);
-            addToast(`Your payment is locked on Stellar. GigPay will finish updating this task by itself; please don't lock funds again. Tx: ${txHash.slice(0, 12)}…`, "warning");
-          }
-        }
-      } else if (isUuid(user?.id)) {
+      // The row was saved as "Confirming" before sending. The copy job opens it, after checking on Stellar that this
+      // transaction funded an escrow with the same wallets and amount.
+      let saveError = null;
+      if (!savedBeforeSend && isUuid(user?.id) && (isEvidence || isPending)) {
         try {
-          const { error: insertError } = await supabase
-            .from('tasks')
-            .insert([{
-              title: task.title,
-              amount: task.amount,
-              status: newTask.status,
-              id: isUuid(generatedId) ? generatedId : undefined,
-              client_id: user.id,
-              tx_hash: txHash,
-              explorer_url: explorerUrl,
-              contract_id: fundContractId,
-              ...(fundsV2 ? v2DeadlineColumns(fundResult) : {}),
-              // Escrow identity, so a release from any device targets this task's own escrow.
-              // Placeholder/demo values are sent as null (the DB rejects non-G-address wallets).
-              on_chain_task_id: newTask.on_chain_task_id,
-              client_wallet: (isEvidence || isPending) && isRealStellarAddress(resolvedClientWallet) ? resolvedClientWallet : null,
-              freelancer_wallet: (isEvidence || isPending) && isRealStellarAddress(recipientWallet) ? recipientWallet : null
-            }]);
-          // supabase-js reports errors in the result instead of throwing; surface them for debugging.
-          if (insertError) {
-            console.warn("Supabase insert notice (using local synced state):", insertError);
-            restoreTask({ ...newTask, supabaseSaveFailed: true });
-            // The escrow may already be locked on-chain, so never suggest funding it again.
-            addToast(`Your payment is locked on Stellar, but GigPay couldn't share this task with your freelancer. Please don't lock funds again: send the GigPay team this transaction: ${txHash.slice(0, 12)}…`, "warning");
-          }
+          const { error } = await supabase.from('tasks').insert([{
+            id: isUuid(generatedId) ? generatedId : undefined,
+            title: task.title,
+            amount: task.amount,
+            status: 'Confirming',
+            client_id: user.id,
+            tx_hash: txHash,
+            contract_id: fundContractId,
+            ...(fundsV2 ? v2DeadlineColumns(fundResult) : {}),
+            client_wallet: isRealStellarAddress(resolvedClientWallet) ? resolvedClientWallet : null,
+            freelancer_wallet: isRealStellarAddress(recipientWallet) ? recipientWallet : null
+          }]);
+          saveError = error;
         } catch (dbErr) {
-          console.warn("Supabase insert notice (using local synced state):", dbErr);
-          restoreTask({ ...newTask, supabaseSaveFailed: true });
+          saveError = dbErr;
+        }
+      }
+      if (saveError) {
+        console.warn("Supabase insert notice (using local synced state):", saveError);
+        restoreTask({ ...newTask, supabaseSaveFailed: true });
+        // The escrow may already be locked on-chain, so never suggest funding it again.
+        addToast(`Your payment is locked on Stellar, but GigPay couldn't share this task with your freelancer. Please don't lock funds again: send the GigPay team this transaction: ${txHash.slice(0, 12)}…`, "warning");
+      } else if (isEvidence) {
+        const copyError = await copyFromChain(generatedId, txHash);
+        if (copyError) {
+          console.warn("Copy job notice (escrow confirmed):", copyError);
+          addToast(`Your payment is locked on Stellar. GigPay will finish updating this task by itself; please don't lock funds again. Tx: ${txHash.slice(0, 12)}…`, "warning");
         }
       }
 
@@ -934,29 +944,33 @@ export const TaskProvider = ({ children }) => {
       return safe;
     };
 
-    const proofData = {
-      status: alreadyReleased ? currentStatus : 'Under Review',
+    const deliverables = {
       github_pr_url: normalizeProofUrl(githubPrUrl),
       doc_url: normalizeProofUrl(docUrl),
       loom_url: normalizeProofUrl(loomUrl),
-      submission_notes: notes || '',
+      submission_notes: notes || ''
+    };
+    const proofData = {
+      status: alreadyReleased ? currentStatus : 'Under Review',
+      ...deliverables,
       submitted_at: new Date().toISOString(),
       proof_attached: true
     };
 
     // Escrow v2: the deliverables' SHA-256 goes on-chain first (submit_work restarts the 72h review
-    // window, up to 5 submissions in total). The database only records what Stellar confirmed.
+    // window, up to 5 submissions in total). The copy job records the submission; the app saves the links and notes.
     if (isV2Task(task) && !alreadyReleased) {
       const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
       const freelancerAddress = requireV2PartyWallet(task, publicKey, 'freelancer', { offlineDemo });
       const { hex: proofHashHex } = await hashPayloadToBytes32(buildV2ProofPayload({
-        githubPrUrl: proofData.github_pr_url,
-        docUrl: proofData.doc_url,
-        loomUrl: proofData.loom_url,
-        notes: proofData.submission_notes
+        githubPrUrl: deliverables.github_pr_url,
+        docUrl: deliverables.doc_url,
+        loomUrl: deliverables.loom_url,
+        notes: deliverables.submission_notes
       }));
+      let submission;
       try {
-        await submitV2SubmitWork({
+        submission = await submitV2SubmitWork({
           freelancerAddress,
           taskId: task.on_chain_task_id,
           proofHash: proofHashHex,
@@ -967,9 +981,9 @@ export const TaskProvider = ({ children }) => {
         throw toFriendlyV2Error(err);
       }
       emitEscrowV2Refresh(task.on_chain_task_id);
-      const v2ProofData = { ...proofData, proof_hash: proofHashHex };
-      updateTasksAndCache((prev) => prev.map(t => t.id === id ? { ...t, ...v2ProofData } : t));
-      const v2ProofError = await writeTask(id, v2ProofData);
+      updateTasksAndCache((prev) => prev.map(t => t.id === id ? { ...t, ...proofData, proof_hash: proofHashHex } : t));
+      const v2CopyError = await copyFromChain(id, submission?.hash);
+      const v2ProofError = (await saveOwnText(id, deliverables)) || v2CopyError;
       if (v2ProofError) {
         // Stellar already has the submission, so keep it on screen; only the shared record is behind.
         console.warn("Supabase v2 proof update notice:", v2ProofError);
@@ -982,7 +996,7 @@ export const TaskProvider = ({ children }) => {
 
     updateTasksAndCache((prev) => prev.map(t => t.id === id ? { ...t, ...proofData } : t));
 
-    const proofError = await writeTask(id, proofData);
+    const proofError = await writeTask(id, isV2Task(task) ? deliverables : proofData);
     if (proofError) {
       console.warn("Supabase proof-of-work update notice:", proofError);
       restoreTask(task);
@@ -1006,8 +1020,9 @@ export const TaskProvider = ({ children }) => {
       const reasonText = typeof reason === 'string' ? reason.trim() : '';
       if (!reasonText) throw new Error("Write a short reason for the dispute first. Nothing was sent.");
       const { hex: reasonHashHex } = await hashPayloadToBytes32(reasonText);
+      let pause;
       try {
-        await submitV2RaiseDispute({
+        pause = await submitV2RaiseDispute({
           callerAddress,
           taskId: task.on_chain_task_id,
           reasonHash: reasonHashHex,
@@ -1027,7 +1042,9 @@ export const TaskProvider = ({ children }) => {
         disputed_by_wallet: isRealStellarAddress(callerAddress) ? callerAddress : null
       };
       updateTasksAndCache((prev) => prev.map(t => t.id === id ? { ...t, ...v2DisputeData } : t));
-      const v2DisputeError = await writeTask(id, v2DisputeData);
+      // The pause itself comes from Stellar; the reason is saved after it, next to its fingerprint.
+      const v2PauseError = await copyFromChain(id, pause?.hash);
+      const v2DisputeError = (await saveOwnText(id, { dispute_reason: reasonText })) || v2PauseError;
       if (v2DisputeError) {
         console.warn("Supabase v2 dispute notice:", v2DisputeError);
         addToast("The escrow is paused on Stellar, but GigPay couldn't save the reason for the other side yet. Refresh in a minute.", "warning");
@@ -1071,8 +1088,9 @@ export const TaskProvider = ({ children }) => {
     if (isV2Task(task)) {
       const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
       const disputerAddress = requireV2PartyWallet(task, publicKey, 'party', { offlineDemo });
+      let resume;
       try {
-        await submitV2ResolveDispute({
+        resume = await submitV2ResolveDispute({
           disputerAddress,
           taskId: task.on_chain_task_id,
           contractId: resolveTaskContractId(task),
@@ -1083,7 +1101,7 @@ export const TaskProvider = ({ children }) => {
       }
       emitEscrowV2Refresh(task.on_chain_task_id);
       updateTasksAndCache((prev) => prev.map(t => t.id === id ? { ...t, ...resolvedData } : t));
-      const v2ResolveError = await writeTask(id, resolvedData);
+      const v2ResolveError = await copyFromChain(id, resume?.hash);
       if (v2ResolveError) {
         console.warn("Supabase v2 resolve notice:", v2ResolveError);
         addToast("The escrow is resumed on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute.", "warning");
@@ -1119,7 +1137,7 @@ export const TaskProvider = ({ children }) => {
       try {
         const query = supabase
           .from('tasks')
-          .select('status, disputed_at, dispute_resolved_at, dispute_reason, release_tx_hash, completed_at, explorer_url, freelancer_wallet, on_chain_task_id')
+          .select('status, chain_ledger, disputed_at, dispute_resolved_at, dispute_reason, release_tx_hash, completed_at, explorer_url, freelancer_wallet, on_chain_task_id')
           .eq('id', taskToUpdate.id);
         const res = typeof query?.maybeSingle === 'function' ? await query.maybeSingle() : { data: null, error: null };
         data = res?.data || null;
@@ -1207,9 +1225,9 @@ export const TaskProvider = ({ children }) => {
         client_wallet: snapshot.client_wallet || onChainTask?.client || null,
         freelancer_wallet: snapshot.freelancer_wallet || onChainTask?.freelancer || null
       });
-      const alreadyWriteError = await writeTask(snapshot.id, done);
-      if (alreadyWriteError) {
-        console.warn("Supabase already-released write notice:", alreadyWriteError);
+      const alreadyCopyError = await copyFromChain(snapshot.id, recoveredHash);
+      if (alreadyCopyError) {
+        console.warn("Copy job already-released notice:", alreadyCopyError);
         addToast("Stellar shows this payment was already released, but GigPay couldn't save the status to the database yet.", "warning");
       } else {
         addToast("Stellar shows this payment was already released to the freelancer, so no new payment was sent. The task is now marked Completed.", "info");
@@ -1236,6 +1254,7 @@ export const TaskProvider = ({ children }) => {
     // Set once Stellar has confirmed a v2 write: after that the chain is the truth, so a database
     // failure must not roll the task back on screen.
     let v2OnChainDone = false;
+    let acceptResult = null;
 
     try {
       if (newStatus === 'Completed' && taskIsV2) {
@@ -1295,7 +1314,7 @@ export const TaskProvider = ({ children }) => {
         const offlineDemo = v2SimulationModeFor(latestTask, isOfflineOrSimulationSession(user));
         const freelancerAddress = requireV2PartyWallet(latestTask, publicKey, 'freelancer', { offlineDemo });
         try {
-          await submitV2AcceptTask({
+          acceptResult = await submitV2AcceptTask({
             freelancerAddress,
             taskId: latestTask.on_chain_task_id,
             contractId: resolveTaskContractId(latestTask),
@@ -1320,7 +1339,11 @@ export const TaskProvider = ({ children }) => {
       throw signErr;
     }
 
-    const saveError = await writeTask(snapshot.id, updatedFields);
+    // Released, or accepted on v2: Stellar has confirmed it, so the copy job saves it. Accepting a v1 task is a note
+    // in the app (the v1 contract has no accept step), so the app still saves that one.
+    const saveError = newStatus === 'Completed' || taskIsV2
+      ? await copyFromChain(snapshot.id, (releaseResult || acceptResult)?.hash)
+      : await writeTask(snapshot.id, updatedFields);
     if (saveError) {
       console.warn("Supabase update notice:", saveError);
       if (newStatus === 'Completed') {
@@ -1355,8 +1378,8 @@ export const TaskProvider = ({ children }) => {
 
   // 8b. Escrow v2-only actions (cancel, timeouts, voluntary refund, split settlement, pull claims).
   // Each one signs with the task's own party wallet, waits for Stellar to confirm, asks every v2 card to
-  // re-read the chain, and only then records the result. A failed database write after a confirmed
-  // transaction never rolls the task back on screen: the chain is the truth.
+  // re-read the chain, shows the result, and has the copy job save it. An error after a confirmed transaction
+  // never rolls the task back on screen: the chain is the truth.
   const findV2Task = (id) => {
     const task = tasksRef.current.find((t) => t.id === id);
     if (!task) throw new Error("Task not found");
@@ -1364,7 +1387,7 @@ export const TaskProvider = ({ children }) => {
     return task;
   };
 
-  const runV2Action = async (task, { role, send, dbFields, successMessage, dbWarning, movesMoney = false }) => {
+  const runV2Action = async (task, { role, send, confirmedFields, successMessage, lateWarning, movesMoney = false }) => {
     // A simulation session never acts on a real escrow (it would only fake the result).
     const offlineDemo = v2SimulationModeFor(task, isOfflineOrSimulationSession(user));
     const signer = requireV2PartyWallet(task, publicKey, role, { offlineDemo });
@@ -1382,13 +1405,13 @@ export const TaskProvider = ({ children }) => {
     emitEscrowV2Refresh(task.on_chain_task_id);
     if (movesMoney) emitBalanceRefresh();
 
-    const fields = typeof dbFields === 'function' ? dbFields(result, signer) : dbFields;
+    const fields = typeof confirmedFields === 'function' ? confirmedFields(result) : confirmedFields;
     if (fields) {
       restoreTask({ ...task, ...fields });
-      const writeError = await writeTask(task.id, fields);
-      if (writeError) {
-        console.warn("Supabase v2 action notice:", writeError);
-        addToast(dbWarning, "warning");
+      const copyError = await copyFromChain(task.id, result?.hash);
+      if (copyError) {
+        console.warn("Copy job v2 action notice:", copyError);
+        addToast(lateWarning, "warning");
         return result;
       }
     }
@@ -1396,7 +1419,6 @@ export const TaskProvider = ({ children }) => {
     return result;
   };
 
-  // The database accepts a v2 refund, release or settlement only with a confirmed 64-hex hash.
   const confirmedHashOrNull = (result) => (isConfirmedTxHash(result?.hash) ? result.hash : null);
 
   const cancelV2Task = async (id) => {
@@ -1406,9 +1428,9 @@ export const TaskProvider = ({ children }) => {
       movesMoney: true,
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2CancelTask({ clientAddress: signer, taskId, contractId, offlineDemo }),
-      dbFields: (res) => ({ status: 'Refunded', refund_tx_hash: confirmedHashOrNull(res) }),
+      confirmedFields: (res) => ({ status: 'Refunded', refund_tx_hash: confirmedHashOrNull(res) }),
       successMessage: "Escrow cancelled on Stellar. The full amount is back in your wallet.",
-      dbWarning: "Escrow cancelled on Stellar and the money is back in your wallet, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      lateWarning: "Escrow cancelled on Stellar and the money is back in your wallet, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 
@@ -1419,9 +1441,9 @@ export const TaskProvider = ({ children }) => {
       movesMoney: true,
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2ClaimDeliveryTimeout({ clientAddress: signer, taskId, contractId, offlineDemo }),
-      dbFields: (res) => ({ status: 'Refunded', refund_tx_hash: confirmedHashOrNull(res) }),
+      confirmedFields: (res) => ({ status: 'Refunded', refund_tx_hash: confirmedHashOrNull(res) }),
       successMessage: "The delivery deadline passed with no work submitted, so the full amount is back in your wallet.",
-      dbWarning: "Your refund went through on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      lateWarning: "Your refund went through on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 
@@ -1432,13 +1454,13 @@ export const TaskProvider = ({ children }) => {
       movesMoney: true,
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2ClaimReviewTimeout({ freelancerAddress: signer, taskId, contractId, offlineDemo }),
-      dbFields: (res) => ({
+      confirmedFields: (res) => ({
         status: 'Completed',
         release_tx_hash: confirmedHashOrNull(res),
         completed_at: new Date().toISOString()
       }),
       successMessage: "The 72-hour review window ended with no response, so the payment was released to you.",
-      dbWarning: "The payment was released to you on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      lateWarning: "The payment was released to you on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 
@@ -1452,14 +1474,14 @@ export const TaskProvider = ({ children }) => {
       role: 'freelancer',
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2RefundByFreelancer({ freelancerAddress: signer, taskId, contractId, offlineDemo }),
-      dbFields: (res) => ({
+      confirmedFields: (res) => ({
         status: 'Settled',
         settlement_tx_hash: confirmedHashOrNull(res),
         client_payout_stroops: Number(amountStroops),
         freelancer_payout_stroops: 0
       }),
       successMessage: "You gave up this payment on Stellar. The full amount is now waiting for the client to collect with Claim Payout.",
-      dbWarning: "The refund is recorded on Stellar and waiting for the client to claim, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      lateWarning: "The refund is recorded on Stellar and waiting for the client to claim, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 
@@ -1478,9 +1500,9 @@ export const TaskProvider = ({ children }) => {
       role: 'party',
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2ProposeSettlement({ proposerAddress: signer, taskId, clientAmount, freelancerAmount, contractId, offlineDemo }),
-      dbFields: null,
+      confirmedFields: null,
       successMessage: "Split offer sent on Stellar. The other side can accept it to close the dispute.",
-      dbWarning: ''
+      lateWarning: ''
     });
   };
 
@@ -1506,14 +1528,14 @@ export const TaskProvider = ({ children }) => {
           contractId,
           offlineDemo
         }),
-      dbFields: (res) => ({
+      confirmedFields: (res) => ({
         status: 'Settled',
         settlement_tx_hash: confirmedHashOrNull(res),
         client_payout_stroops: clientStroops.toString(),
         freelancer_payout_stroops: freelancerStroops.toString()
       }),
       successMessage: "Split accepted on Stellar. Each side can now claim their share.",
-      dbWarning: "The split is accepted on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      lateWarning: "The split is accepted on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 
@@ -1529,13 +1551,13 @@ export const TaskProvider = ({ children }) => {
       movesMoney: true,
       send: ({ signer, taskId, contractId, offlineDemo }) =>
         submitV2ClaimPayout({ signerAddress: signer, taskId, contractId, offlineDemo }),
-      dbFields: role === 'client'
+      confirmedFields: role === 'client'
         ? { client_payout_stroops: '0' }
         : role === 'freelancer'
           ? { freelancer_payout_stroops: '0' }
           : null,
       successMessage: "Your share was sent to your wallet.",
-      dbWarning: "Your share was sent on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
+      lateWarning: "Your share was sent on Stellar, but GigPay couldn't update the shared record yet. Refresh in a minute."
     });
   };
 

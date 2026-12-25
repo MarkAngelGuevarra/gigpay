@@ -19,7 +19,7 @@ Everything runs on **Testnet with practice XLM**. Nothing in this project may to
 
 ## 3. Before you open a PR
 
-- `npm test` passes: **92 tests in 7 suites**, and `npm run test:unit` passes **260 Vitest tests in 25 files**, all offline. If you add or remove tests, keep counts aligned across `README.md`, `SETUP_VERIFICATION.md`, `TESTING.md`, and `CLEAN_INSTALL_LOGS.md` (while preserving dated historical evidence snapshots).
+- `npm test` passes: **92 tests in 7 suites**, and `npm run test:unit` passes **302 Vitest tests in 26 files**, all offline. If you add or remove tests, keep counts aligned across `README.md`, `SETUP_VERIFICATION.md`, `TESTING.md`, and `CLEAN_INSTALL_LOGS.md` (while preserving dated historical evidence snapshots).
 - `npm run lint` (`0` errors, `0` warnings) and `npm run typecheck` pass.
 - `npm run build` succeeds.
 - When changing migrations under `supabase/migrations/`, run `npx supabase db reset` locally and verify `npm run test:db`.

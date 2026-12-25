@@ -466,6 +466,142 @@ BEGIN
   IF NOT blocked THEN RAISE EXCEPTION 'Settled payout must never go negative'; END IF;
 END $$;
 
+-- 7. Sprint 2 D3 (c), part 1: the copy job's database functions (20261226010000_copy_status_from_chain.sql)
+DO $$
+DECLARE
+  c1 CONSTANT uuid := '00000000-0000-4000-a000-000000000001';
+  f1 CONSTANT uuid := '00000000-0000-4000-a000-000000000002';
+  f2 CONSTANT uuid := '00000000-0000-4000-a000-000000000003';
+  w_client CONSTANT text := 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+  w_free   CONSTANT text := 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+  v2_contract CONSTANT text := 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
+  t_id uuid;
+  other_id uuid;
+  saved public.tasks;
+  blocked boolean;
+  call text;
+  bad_fields jsonb;
+  who text;
+BEGIN
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
+  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash, chain_ledger)
+  VALUES ('Copied', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('1', 64), 999999999)
+  RETURNING id INTO t_id;
+
+  -- A signed-in user can't mark a payment as already copied, which would make the job skip it
+  UPDATE public.tasks SET chain_ledger = 999999999 WHERE id = t_id;
+  SELECT * INTO saved FROM public.tasks WHERE id = t_id;
+  IF saved.chain_ledger IS NOT NULL THEN RAISE EXCEPTION 'A user could set chain_ledger to %', saved.chain_ledger; END IF;
+
+  -- One funding transaction belongs to one task only
+  blocked := false;
+  BEGIN
+    INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash)
+    VALUES ('Same funding twice', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('1', 64));
+  EXCEPTION WHEN unique_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'A funding transaction was used for two tasks'; END IF;
+
+  -- Signed-in users and visitors can't call the job's functions or read its run table
+  FOREACH who IN ARRAY ARRAY['authenticated', 'anon'] LOOP
+    EXECUTE format('SET LOCAL ROLE %I', who);
+    FOREACH call IN ARRAY ARRAY[
+      format('SELECT public.apply_chain_copy(%L, 1, ''{"status":"Completed"}'')', t_id),
+      'SELECT public.chain_copy_start(0)',
+      'SELECT * FROM public.chain_copy_queue(true)',
+      'SELECT * FROM public.chain_copy_runs',
+      'UPDATE public.chain_copy_runs SET started_at = null'
+    ] LOOP
+      blocked := false;
+      BEGIN
+        EXECUTE call;
+      EXCEPTION WHEN insufficient_privilege THEN
+        blocked := true;
+      END;
+      IF NOT blocked THEN RAISE EXCEPTION '% could run: %', who, call; END IF;
+    END LOOP;
+  END LOOP;
+
+  SET LOCAL ROLE service_role;
+  PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', true);
+
+  IF NOT EXISTS (SELECT 1 FROM public.chain_copy_queue(false) q WHERE q.id = t_id) THEN
+    RAISE EXCEPTION 'A confirming payment is missing from the queue';
+  END IF;
+
+  -- The confirmed funding links the escrow and opens the payment
+  saved := public.apply_chain_copy(t_id, 100, '{"status":"Available","on_chain_task_id":880001,"accept_deadline":"2026-12-30T00:00:00.000Z","review_window_secs":259200}');
+  IF saved.status <> 'Available' OR saved.on_chain_task_id <> 880001 OR saved.chain_ledger <> 100 OR saved.title <> 'Copied' THEN
+    RAISE EXCEPTION 'The copy did not open the payment: %', to_jsonb(saved);
+  END IF;
+
+  -- Only columns copied from Stellar can be set, and never another escrow's number
+  FOREACH bad_fields IN ARRAY ARRAY[
+    '{"amount":500}', '{"client_id":null}', '{"client_wallet":"x"}', '{"title":"x"}', '{"tx_hash":"x"}',
+    '{"chain_ledger":1}', '{"on_chain_task_id":880002}'
+  ]::jsonb[] LOOP
+    blocked := false;
+    BEGIN
+      PERFORM public.apply_chain_copy(t_id, 101, bad_fields);
+    EXCEPTION WHEN insufficient_privilege THEN
+      blocked := true;
+    END;
+    IF NOT blocked THEN RAISE EXCEPTION 'The copy could set %', bad_fields; END IF;
+  END LOOP;
+
+  -- A status needs the ledger it was read at; "Failed" never undoes a linked payment
+  saved := public.apply_chain_copy(t_id, NULL, '{"status":"Completed"}');
+  IF saved.status <> 'Available' THEN RAISE EXCEPTION 'A status was saved without its ledger'; END IF;
+  saved := public.apply_chain_copy(t_id, NULL, '{"status":"Failed"}');
+  IF saved.status <> 'Available' THEN RAISE EXCEPTION 'A linked payment became %', saved.status; END IF;
+
+  -- Accepting attaches a freelancer account: not the client, and never a second one
+  saved := public.apply_chain_copy(t_id, 110, jsonb_build_object('status', 'In Progress', 'freelancer_id', c1));
+  IF saved.freelancer_id IS NOT NULL OR saved.status <> 'In Progress' THEN RAISE EXCEPTION 'The client was attached as freelancer'; END IF;
+  saved := public.apply_chain_copy(t_id, 111, jsonb_build_object('freelancer_id', f1));
+  IF saved.freelancer_id IS DISTINCT FROM f1 THEN RAISE EXCEPTION 'The freelancer was not attached'; END IF;
+  saved := public.apply_chain_copy(t_id, 112, jsonb_build_object('freelancer_id', f2));
+  IF saved.freelancer_id IS DISTINCT FROM f1 THEN RAISE EXCEPTION 'A second freelancer replaced the first'; END IF;
+
+  -- A dispute raised outside the app, its end, and a slow old read arriving late
+  saved := public.apply_chain_copy(t_id, 120, jsonb_build_object('status', 'Disputed', 'disputed_at', '2026-12-26T01:00:00.000Z', 'disputed_by_wallet', w_free, 'dispute_reason_hash', repeat('9', 64)));
+  IF saved.status <> 'Disputed' OR saved.disputed_by_wallet <> w_free THEN RAISE EXCEPTION 'The outside dispute was not saved'; END IF;
+  saved := public.apply_chain_copy(t_id, 130, '{"status":"In Progress","dispute_resolved_at":"2026-12-26T02:00:00.000Z"}');
+  saved := public.apply_chain_copy(t_id, 125, '{"status":"Disputed"}');
+  IF saved.status <> 'In Progress' OR saved.chain_ledger <> 130 THEN RAISE EXCEPTION 'An old read replaced a newer one: %', saved.status; END IF;
+
+  -- The end of a payment leaves the queue only once its transaction link is saved
+  saved := public.apply_chain_copy(t_id, 140, '{"status":"Completed","completed_at":"2026-12-26T03:00:00.000Z"}');
+  IF NOT EXISTS (SELECT 1 FROM public.chain_copy_queue(false) q WHERE q.id = t_id) THEN RAISE EXCEPTION 'The missing release link was given up'; END IF;
+  saved := public.apply_chain_copy(t_id, 141, jsonb_build_object('release_tx_hash', repeat('2', 64)));
+  IF EXISTS (SELECT 1 FROM public.chain_copy_queue(true) q WHERE q.id = t_id) THEN RAISE EXCEPTION 'A finished payment is still in the queue'; END IF;
+
+  -- A funding that never arrived
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, tx_hash)
+  VALUES ('Never sent', 5, 'Confirming', c1, v2_contract, repeat('3', 64)) RETURNING id INTO other_id;
+  SET LOCAL ROLE service_role;
+  blocked := false;
+  BEGIN
+    PERFORM public.apply_chain_copy(other_id, NULL, '{"status":"Available"}');
+  EXCEPTION WHEN insufficient_privilege THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'A first copy was saved without its ledger'; END IF;
+  saved := public.apply_chain_copy(other_id, NULL, '{"status":"Failed"}');
+  IF saved.status <> 'Failed' THEN RAISE EXCEPTION 'The unsent funding is still %', saved.status; END IF;
+  saved := public.apply_chain_copy('00000000-0000-4000-a000-00000000ffff', 1, '{"status":"Available"}');
+  IF saved.id IS NOT NULL THEN RAISE EXCEPTION 'An unknown payment returned a row'; END IF;
+
+  -- Runs can't overlap
+  UPDATE public.chain_copy_runs SET started_at = now() - interval '46 seconds';
+  IF NOT public.chain_copy_start(45) THEN RAISE EXCEPTION 'A due run was refused'; END IF;
+  IF public.chain_copy_start(45) THEN RAISE EXCEPTION 'Two runs started at once'; END IF;
+END $$;
+
 ROLLBACK;
 `;
 
@@ -482,4 +618,4 @@ if (!conn) {
 
 const out = runPsql(conn, GUARD_SQL);
 assert.ok(out.includes('ROLLBACK'), 'Transaction must cleanly roll back all temporary guard fixtures');
-console.log('  ✅ All profile, pool/anon RLS, check constraints, escrow insert/update, dispute, Completed-immutability, and Escrow v2 hardening DB guards passed (rolled back cleanly).\n');
+console.log('  ✅ All profile, pool/anon RLS, check constraints, escrow insert/update, dispute, Completed-immutability, Escrow v2 hardening, and blockchain copy DB guards passed (rolled back cleanly).\n');
