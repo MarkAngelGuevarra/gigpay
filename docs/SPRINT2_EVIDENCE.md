@@ -1,6 +1,6 @@
 # Sprint 2 evidence
 
-**Update, December 25, 2026:** the revised, technical-only Sprint 2 SOW was approved in December 2026. The first section tracks that SOW. Everything after it, from "Pre-approval work map", is the earlier record of features built before approval. It is kept as written, it is not part of the approved SOW, and none of it is claimed as funded work.
+**Update, December 25, 2026:** the revised, technical-only Sprint 2 SOW was approved in December 2026 ([Rise In's list of approved projects, December 17, 2026](https://www.risein.com/blog/stellar-instawards-december-2026-22-philippine-projects-approved-for-110k)). The first section tracks that SOW. Everything after it, from "Pre-approval work map", is the earlier record of features built before approval. It is kept as written, it is not part of the approved SOW, and none of it is claimed as funded work.
 
 ## Approved Sprint 2 SOW (D1–D4): status on December 25, 2026
 
@@ -43,6 +43,8 @@ All three wallets belong to the GigPay team, so these payments never count as us
 - xBull: `GCII4SEKQTTJGVP7TRYYJ2ACLTISVX3RDDKPLFBID6UAFQ73BG4U5LAL`
 - Albedo: `GD2DDEO7634JVHRQMY46EEMLKI2U45IHVC3ANW354LM5FRE6HDYEECQ2`
 
+**How each wallet connects.** xBull and Albedo connect through [Stellar Wallets Kit](https://github.com/Creit-Tech/Stellar-Wallets-Kit) modules (`src/lib/wallet/kitConnectors.js`). Varial connects through its own SDK, `@stellar/varial-sdk` (`src/lib/wallet/varialConnector.js`). All three go through the same confirmation screen.
+
 **The confirmation screen and its code.** [`SigningConfirmationModal.jsx`](../src/components/SigningConfirmationModal.jsx) draws the screen. [`describeTransaction.js`](../src/lib/signing/describeTransaction.js) reads the network, action, amount and recipient from the transaction itself and refuses anything else. [`signingGate.js`](../src/lib/signing/signingGate.js) runs before every signature.
 
 | Practice wallet | Varial | Albedo | xBull (its own window) |
@@ -75,7 +77,7 @@ The first three pictures are GigPay's own screen. The xBull picture is the windo
 
 | Criterion | Status | Evidence |
 |:---|:---|:---|
-| (a) v2 contract checks, `cargo clippy` and `cargo audit` pass on every code update | Partly | Tests, `cargo fmt` and `cargo clippy` run in [`ci.yml`](../.github/workflows/ci.yml); `cargo audit` is not added yet |
+| (a) v2 contract checks, `cargo clippy` and `cargo audit` pass on every code update | Partly | Tests, `cargo fmt` and `cargo clippy` run in [`ci.yml`](../.github/workflows/ci.yml); `cargo audit` and `npm audit` are not added yet |
 | (b) v2 security write-up | Not yet (Week 4) | [SECURITY_AUDIT.md](../SECURITY_AUDIT.md) is a self-review that mainly covers v1 |
 | (c) v2 disagreement guide | Partly | [DISPUTE_RESOLUTION.md](DISPUTE_RESOLUTION.md) has an Escrow v2 section; the rest of the page describes v1 |
 | (d) v2 walkthrough video | Not yet (Week 4) | None |

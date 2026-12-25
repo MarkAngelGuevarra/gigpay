@@ -35,7 +35,7 @@ The revised, technical-only Sprint 2 SOW was approved in December 2026. Its firs
 - **D1:** the Escrow v2 contract, its tests, and one Testnet proof for every way a payment can end.
 - **D2:** xBull and Albedo next to Varial (formerly Freighter); a confirmation screen, safety checks, and backup, restore and delete for the practice wallet; removing the server-held Testnet funding key.
 - **D3:** the app and the public payment list use the blockchain as the source of truth.
-- **D4:** v2 security checks in CI (`cargo clippy`, `cargo audit`), a security write-up, a v2 dispute guide and a v2 walkthrough video.
+- **D4:** v2 security checks in CI (`cargo clippy`, `cargo audit`, `npm audit`), a security write-up, a v2 dispute guide and a v2 walkthrough video.
 
 Current status, item by item: [`docs/SPRINT2_EVIDENCE.md`](docs/SPRINT2_EVIDENCE.md). Fixes to docs, tests and existing bugs are always welcome.
 
