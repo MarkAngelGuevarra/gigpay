@@ -9,7 +9,7 @@
  * Both save through apply_chain_copy, with values read from Stellar and never values sent by the caller.
  */
 
-import { copyV1, copyV2, decideFunding, isTxHash, isV1Row, isV2Row, missingFinalTx } from './chainCopy.js';
+import { V1_CONTRACT_ID, copyV1, copyV2, decideFunding, isTxHash, isV1Row, isV2Row, missingFinalTx } from './chainCopy.js';
 
 const RUN_EVERY_SECS = 45; // shorter than the one-minute schedule, long enough to stop repeated calls
 const V1_EVERY_MINUTES = 10; // v1 is one large ledger entry and can only change by a release
@@ -118,7 +118,7 @@ export const createCopyJob = ({
     // v1 emits no events, so its release link is saved only when the transaction really is that release.
     const call = tx?.status === 'SUCCESS' ? tx.invocation : null;
     const isThisRelease = isV1Row(row) && call?.method === 'approve_task' &&
-      (row.contract_id == null || call.contractId === row.contract_id) && Number(call.args[0]) === id;
+      call.contractId === V1_CONTRACT_ID && Number(call.args[0]) === id;
     return saveCopy(row, escrow, ledger, {
       callerId,
       releaseTx: isThisRelease ? { hash: txHash, closedAt: tx.closedAt } : null,

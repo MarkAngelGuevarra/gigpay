@@ -336,6 +336,14 @@ describe('the copy job', () => {
     await other.job.copyOne(task, { callerId: CLIENT_ID, txHash: END_TX });
     expect(other.saved[0].fields.status).toBe('Completed');
     expect(other.saved[0].fields).not.toHaveProperty('release_tx_hash');
+
+    // A row from before contract_id existed: a call to someone else's contract is not this release.
+    const legacy = { ...task, contract_id: null };
+    const elsewhere = { ...release([7]), invocation: { contractId: V2_CONTRACT_ID, method: 'approve_task', args: [7] } };
+    const fake = setup({ rows: [legacy], v1Escrows, transactions: { [END_TX]: elsewhere } });
+    await fake.job.copyOne(legacy, { callerId: CLIENT_ID, txHash: END_TX });
+    expect(fake.saved[0].fields.status).toBe('Completed');
+    expect(fake.saved[0].fields).not.toHaveProperty('release_tx_hash');
   });
 
   it('checks every unfinished payment, and one bad payment never stops the others', async () => {
