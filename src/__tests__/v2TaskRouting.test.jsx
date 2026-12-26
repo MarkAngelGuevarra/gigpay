@@ -366,6 +366,18 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     expect(copies).toEqual([]);
   });
 
+  it('keeps a just-accepted v2 task in the freelancer\'s list when the copy has its status but not their account yet', async () => {
+    const task = v2Task({ status: 'Available', freelancer_id: null });
+    rows = [task];
+    chainCopy = { status: 'In Progress', freelancer_id: null };
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await act(async () => {
+      await ref.current.updateTaskStatus(task.id, 'In Progress', true);
+    });
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID, chain_ledger: 500 });
+  });
+
   it('shows a dispute raised outside GigPay, and saves only the reason for one raised here', async () => {
     const task = v2Task();
     rows = [task];

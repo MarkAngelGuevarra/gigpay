@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as StellarSdk from '@stellar/stellar-sdk';
+import { createClient } from '@supabase/supabase-js';
 import {
   V1_CONTRACT_ID,
   V2_CONTRACT_ID,
@@ -9,6 +10,7 @@ import {
   copyV2,
   decideFunding,
 } from '../../supabase/functions/copy-escrow-status/chainCopy.js';
+import { createDb } from '../../supabase/functions/copy-escrow-status/db.js';
 import { createCopyJob, createHandler } from '../../supabase/functions/copy-escrow-status/handler.js';
 import { createStellarReader, readSignedAccept } from '../../supabase/functions/copy-escrow-status/stellarReader.js';
 import { getDisputeMetadata } from '../lib/disputeMetadata.js';
@@ -546,6 +548,17 @@ describe('the copy job', () => {
       const notAccepted = setup({ escrows: { 7: escrow() }, accepts, transactions: onStellar(tx) });
       await notAccepted.job.copyAll();
       expect(notAccepted.db.linkFreelancer).not.toHaveBeenCalled();
+    });
+
+    it('reads only the newest registrations, so one payment cannot hold up the run for the others', async () => {
+      const urls = [];
+      const fetch = async (url) => { urls.push(new URL(url)); return new Response('[]', { headers: { 'Content-Type': 'application/json' } }); };
+      const db = createDb(createClient('https://db.test', 'key', { auth: { persistSession: false }, global: { fetch } }));
+      expect(await db.registeredAccepts(TASK_ID)).toEqual([]);
+      expect(urls[0].pathname).toBe('/rest/v1/accept_registrations');
+      expect(Object.fromEntries(urls[0].searchParams)).toEqual({
+        select: 'tx_hash,freelancer_id', task_id: `eq.${TASK_ID}`, order: 'registered_at.desc', limit: '10',
+      });
     });
 
     it('answers the app: registered, refused, signed out, or Stellar offline', async () => {
