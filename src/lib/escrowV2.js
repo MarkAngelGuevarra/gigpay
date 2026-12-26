@@ -654,10 +654,11 @@ const invokeTaskAction = async ({
   scArgs,
   contractId = V2_ESCROW_CONTRACT_ID,
   offlineDemo = false,
+  onSigned = null,
   execute = signAndSubmitSorobanOperation,
 }) => {
   const operation = isV2SimulationOnly(offlineDemo) ? null : new StellarSdk.Contract(contractId).call(method, ...scArgs);
-  return execute({ signerAddress, operation, offlineDemo });
+  return execute({ signerAddress, operation, offlineDemo, onSigned });
 };
 
 export const submitV2CancelTask = async ({ clientAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
@@ -672,7 +673,7 @@ export const submitV2CancelTask = async ({ clientAddress, taskId, contractId = V
   });
 };
 
-export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
+export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false, onSigned = null }, deps = {}) => {
   const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'accept_task',
@@ -680,6 +681,7 @@ export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId
     scArgs: [StellarSdk.nativeToScVal(id, { type: 'u64' })],
     contractId,
     offlineDemo,
+    onSigned,
     ...deps,
   });
 };

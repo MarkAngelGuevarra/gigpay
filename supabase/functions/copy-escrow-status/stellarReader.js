@@ -3,8 +3,8 @@
  * and getHealth. Nothing here can sign or send a transaction, and no Stellar key exists on this server.
  */
 
-import { Address, Contract, Networks, TransactionBuilder, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk/base';
-import { V1_CONTRACT_ID, V2_CONTRACT_ID } from './chainCopy.js';
+import { Address, Contract, Keypair, Networks, TransactionBuilder, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk/base';
+import { V1_CONTRACT_ID, V2_CONTRACT_ID, isAcceptOf } from './chainCopy.js';
 
 const KEYS_PER_READ = 200; // getLedgerEntries limit
 const EVENT_SEARCH_LEDGERS = 4000; // each side of the expected ledger; one getEvents page covers 10,000
@@ -30,6 +30,24 @@ export const readInvocation = (envelopeXdr, networkPassphrase = Networks.TESTNET
       method: call.functionName().toString(),
       args: call.args().map((arg) => scValToNative(arg)),
     };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The hash of a signed accept_task that hasn't been sent yet, or null when it isn't this wallet's accept of this
+ * escrow. A hash leaves the signatures out, so anyone can work out the hash of someone else's next accept. Only the
+ * wallet's own signature over it shows who is accepting.
+ */
+export const readSignedAccept = (signedXdr, { wallet, escrowId }, networkPassphrase = Networks.TESTNET) => {
+  if (!isAcceptOf(readInvocation(signedXdr, networkPassphrase), escrowId)) return null;
+  try {
+    const tx = TransactionBuilder.fromXDR(signedXdr, networkPassphrase);
+    if (tx.innerTransaction) return null; // a fee-bump wrapper has another hash
+    const hash = tx.hash();
+    const isSigned = tx.signatures.some((sig) => Keypair.fromPublicKey(wallet).verify(hash, sig.signature()));
+    return isSigned ? hex(hash) : null;
   } catch {
     return null;
   }
@@ -143,5 +161,5 @@ export const createStellarReader = ({ rpcUrl, fetchImpl = fetch }) => {
     return match?.txHash ?? null;
   };
 
-  return { readV2Tasks, readV1Tasks, readTransaction, findFinalTx };
+  return { readV2Tasks, readV1Tasks, readTransaction, findFinalTx, readSignedAccept };
 };

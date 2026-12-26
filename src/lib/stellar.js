@@ -1488,6 +1488,7 @@ export const submitApproveTask = async (
 /**
  * Shared Soroban operation preparation, confirmation screen and signing (connected wallet or practice wallet),
  * pre-send onSigned persistence hook, and confirmation polling used by Escrow v2 entrypoints.
+ * When onSigned throws, nothing is sent.
  */
 export const signAndSubmitSorobanOperation = async (
   { signerAddress, operation, offlineDemo = false, onSigned = null },
@@ -1537,7 +1538,7 @@ export const signAndSubmitSorobanOperation = async (
 
     if (typeof onSigned === 'function') {
       try {
-        await onSigned({ hash: signedTx.hash().toString('hex'), signerAddress: effectiveSigner });
+        await onSigned({ hash: signedTx.hash().toString('hex'), signedXdr: signedTx.toXDR(), signerAddress: effectiveSigner });
       } catch (saveErr) {
         throw Object.assign(
           new Error(saveErr?.message || "GigPay couldn't save this update, so nothing was sent and no money moved. Please try again."),

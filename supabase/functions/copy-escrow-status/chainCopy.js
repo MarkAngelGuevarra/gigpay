@@ -36,6 +36,10 @@ export const isV2Row = (row) => row?.contract_id === V2_CONTRACT_ID;
 /** Rows from before contract_id existed were all funded on v1. */
 export const isV1Row = (row) => Boolean(row) && (row.contract_id == null || row.contract_id === V1_CONTRACT_ID);
 
+/** True when a contract call is accept_task for exactly this v2 escrow. */
+export const isAcceptOf = (call, escrowId) =>
+  call?.contractId === V2_CONTRACT_ID && call.method === 'accept_task' && Number(call.args[0]) === Number(escrowId);
+
 /** The app's name for a contract status, or null when the contract returns one this code doesn't know. */
 export const appStatusOf = (contractStatus) => {
   const n = Number(contractStatus);
@@ -86,9 +90,8 @@ const disputeIsOpen = (row) => {
  * @param {object} ctx
  * @param {number} ctx.nowSecs time of this read, used only for when a pause was seen to end
  * @param {string|null} [ctx.savedReasonHash] SHA-256 of the row's dispute_reason text, if it has one
- * @param {string|null} [ctx.callerId] signed-in account asking for the copy, if any
  */
-export const copyV2 = (row, escrow, { nowSecs, savedReasonHash = null, callerId = null }) => {
+export const copyV2 = (row, escrow, { nowSecs, savedReasonHash = null }) => {
   const status = appStatusOf(escrow.status);
   if (!status) return { patch: {}, problem: `unknown contract status ${escrow.status}` };
   const problem = mismatch(row, escrow);
@@ -125,12 +128,6 @@ export const copyV2 = (row, escrow, { nowSecs, savedReasonHash = null, callerId 
   if (status === 'Settled') {
     patch.client_payout_stroops = String(escrow.client_payout);
     patch.freelancer_payout_stroops = String(escrow.freelancer_payout);
-  }
-
-  // The freelancer who accepted: their account asks for the copy right after accept_task is confirmed. The
-  // database function checks that it is a freelancer account and that no one is attached yet.
-  if (callerId && !row.freelancer_id && callerId !== row.client_id && escrow.accepted_at != null) {
-    patch.freelancer_id = callerId;
   }
 
   return { patch: changesOnly(row, patch), problem: null };

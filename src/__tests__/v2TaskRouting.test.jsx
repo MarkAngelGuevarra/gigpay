@@ -340,9 +340,15 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     expect(updates).toEqual([]);
     expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id, txHash: TX }]);
     expect(ref.current.tasks[0]).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID });
+
+    // What runs between signing and sending: this payment and the signed transaction, or an error that stops the send.
+    const { onSigned } = v2Mocks.submitV2AcceptTask.mock.calls[0][0];
+    copies = [];
+    await expect(onSigned({ hash: TX, signedXdr: 'AAAA' })).rejects.toThrow(/nothing was sent/);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id, signedAccept: 'AAAA' }]);
   });
 
-  it('keeps an accepted v2 task on screen when the copy job cannot be reached, and asks again until it can', async () => {
+  it('keeps an accepted v2 task on screen when the copy job cannot be reached, until the scheduled run saves it', async () => {
     const task = v2Task({ status: 'Available', freelancer_id: null });
     rows = [task];
     chainCopy = new Error('offline');
@@ -353,17 +359,11 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     });
     expect(ref.current.tasks[0].status).toBe('In Progress');
 
-    // The scheduled run saved the status, but only a signed-in request can attach the freelancer's account.
-    rows = [v2Task({ freelancer_id: null, chain_ledger: 490 })];
+    rows = [v2Task({ chain_ledger: 490 })];
     copies = [];
     await act(async () => { await ref.current.refreshTasks(); });
-    await waitFor(() => expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id }]));
-    chainCopy = { freelancer_id: FREELANCER_ID };
-    await act(async () => { await ref.current.refreshTasks(); });
-    await waitFor(() => expect(copies).toHaveLength(2));
-    await act(async () => { await ref.current.refreshTasks(); });
-    expect(copies).toHaveLength(2);
-    expect(ref.current.tasks[0].freelancer_id).toBe(FREELANCER_ID);
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID, chain_ledger: 490 });
+    expect(copies).toEqual([]);
   });
 
   it('shows a dispute raised outside GigPay, and saves only the reason for one raised here', async () => {

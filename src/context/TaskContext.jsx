@@ -6,7 +6,7 @@ import { requestWalletSignature, submitFundTask, submitApproveTask, statusAfterD
 import { isNonEvidenceHash, buildCompletedTaskLedgerRow, labelLedgerRecord, dedupeLedgerByTxHash } from '../lib/ledgerIntegrity';
 import onchainEscrows from '../data/onchainEscrows.json';
 import { mergeTaskRecords, isDisputeActive, safeHttpsUrl, v1Stage } from '../lib/taskLifecycle';
-import { requestChainCopy } from '../lib/chainCopy';
+import { registerSignedAccept, requestChainCopy } from '../lib/chainCopy';
 import { isOfflineDemoEnabled } from '../lib/env';
 import {
   submitV2FundTask,
@@ -40,7 +40,6 @@ import {
 import { emitEscrowV2Refresh } from '../hooks/useEscrowV2State';
 
 export const TASK_REFRESH_INTERVAL_MS = 10000;
-const ATTACH_TRIES = 3;
 const RELEASE_LINK_TRIES = 3;
 
 const TaskContext = createContext();
@@ -191,7 +190,6 @@ export const TaskProvider = ({ children }) => {
   // Tasks whose payment was signed but never sent. Their saved row stays "Confirming" until the copy job is sure
   // the transaction can't arrive anymore, so they are only hidden here.
   const unsentTaskIdsRef = useRef(new Set());
-  const attachTriesRef = useRef(new Map());
   const releaseLinkTriesRef = useRef(new Map());
 
   // Raw stored ledger records (filtering out any unverified demo/simulated hashes)
@@ -513,25 +511,7 @@ export const TaskProvider = ({ children }) => {
     return () => { cancelled = true; clearInterval(timer); };
   }, [confirmingKey]);
 
-  // 2c. The copy job attaches the freelancer's account once the contract says their wallet accepted. If that request
-  // was lost, or they accepted outside GigPay, the shared row has no freelancer yet and their links couldn't be saved.
-  const attachAcceptedTasks = (rows) => {
-    const wallet = publicKeyRef.current;
-    if (!wallet) return;
-    rows
-      .filter((t) => isV2Task(t) && !t.freelancer_id && t.freelancer_wallet === wallet
-        && ['In Progress', 'Under Review', 'Disputed'].includes(t.status)
-        && (attachTriesRef.current.get(t.id) || 0) < ATTACH_TRIES)
-      .forEach(async (t) => {
-        attachTriesRef.current.set(t.id, (attachTriesRef.current.get(t.id) || 0) + 1);
-        const error = await copyFromChainRef.current(t.id);
-        if (!error) attachTriesRef.current.set(t.id, ATTACH_TRIES); // answered: no need to ask on every refresh
-      });
-  };
-  const attachAcceptedTasksRef = useRef(attachAcceptedTasks);
-  attachAcceptedTasksRef.current = attachAcceptedTasks;
-
-  // 2d. The v1 contract emits no events, so the job can't find a v1 release link by itself. This device still knows the
+  // 2c. The v1 contract emits no events, so the job can't find a v1 release link by itself. This device still knows the
   // transaction it released with; if the shared row lacks it, ask again with it. The job checks that it is that release.
   const sendMissingReleaseLinks = (rows) => {
     rows
@@ -645,7 +625,6 @@ export const TaskProvider = ({ children }) => {
             data.forEach((row) => settleFundingRef.current(row));
             const scoped = data.filter((t) => isMatchingContract(t) && t.status !== 'Failed');
             updateTasksAndCacheRef.current(scoped, { pruneMissing: true, keepRecentlyCreatedSince: fetchStartedAt });
-            attachAcceptedTasksRef.current(scoped);
             sendMissingReleaseLinksRef.current(scoped);
           }
           return true;
@@ -1351,7 +1330,8 @@ export const TaskProvider = ({ children }) => {
             freelancerAddress,
             taskId: latestTask.on_chain_task_id,
             contractId: resolveTaskContractId(latestTask),
-            offlineDemo
+            offlineDemo,
+            onSigned: ({ signedXdr }) => registerSignedAccept(latestTask.id, signedXdr)
           });
         } catch (err) {
           throw toFriendlyV2Error(err);

@@ -1,15 +1,29 @@
 /**
  * The copy job: reads payments from the escrow contracts and saves what it finds (Sprint 2 SOW D3 (c) and (d)).
  *
- * Two ways in, one way out:
+ * Three requests:
  *  - POST {}            every minute from the schedule: checks every payment that isn't finished. Open to
  *                       anyone, because it takes no input and runs at most once per RUN_EVERY_SECS.
  *  - POST { taskId }    from the app right after a confirmed action: checks one payment now. Needs a signed-in
  *                       user. An optional txHash only says how new Stellar's answer must be.
- * Both save through apply_chain_copy, with values read from Stellar and never values sent by the caller.
+ *  - POST { taskId, signedAccept }  from the app after the freelancer signs accept_task and before it is sent:
+ *                       remembers which account that transaction belongs to. It changes no payment.
+ * The first two save through apply_chain_copy, with values read from Stellar and never values sent by the caller.
+ * A freelancer's account is attached only once their remembered accept_task is confirmed on Stellar.
  */
 
-import { V1_CONTRACT_ID, copyV1, copyV2, decideFunding, isTxHash, isV1Row, isV2Row, missingFinalTx } from './chainCopy.js';
+import {
+  V1_CONTRACT_ID,
+  copyV1,
+  copyV2,
+  decideFunding,
+  isAcceptOf,
+  isTxHash,
+  isV1Row,
+  isV2Row,
+  mismatch,
+  missingFinalTx,
+} from './chainCopy.js';
 
 const RUN_EVERY_SECS = 45; // shorter than the one-minute schedule, long enough to stop repeated calls
 const V1_EVERY_MINUTES = 10; // v1 is one large ledger entry and can only change by a release
@@ -33,12 +47,27 @@ export const createCopyJob = ({
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   log = console,
 }) => {
+  /**
+   * Attaches the account that registered the accept_task Stellar confirmed for this escrow, or returns null. An escrow
+   * can be accepted only once, so this account also replaces any other that was attached without that proof.
+   */
+  const linkFreelancer = async (row, escrow, callerTx) => {
+    for (const { tx_hash: hash, freelancer_id: freelancerId } of await db.registeredAccepts(row.id)) {
+      if (freelancerId === row.freelancer_id) continue;
+      const tx = callerTx?.hash === hash ? callerTx : await stellar.readTransaction(hash);
+      if (tx.status === 'SUCCESS' && isAcceptOf(tx.invocation, escrow.id)) {
+        return db.linkFreelancer(row.id, hash, new Date(tx.closedAt * 1000).toISOString());
+      }
+    }
+    return null;
+  };
+
   /** Works out one payment's changes from an escrow that was already read, and saves them. */
-  const saveCopy = async (row, escrow, ledger, { callerId = null, releaseTx = null, linkPatch = {} } = {}) => {
+  const saveCopy = async (row, escrow, ledger, { callerTx = null, releaseTx = null, linkPatch = {} } = {}) => {
     const nowSecs = Math.floor(now() / 1000);
     const reason = typeof row.dispute_reason === 'string' ? row.dispute_reason.trim() : '';
     const { patch, problem } = isV2Row(row)
-      ? copyV2(row, escrow, { nowSecs, callerId, savedReasonHash: reason ? await sha256Hex(reason) : null })
+      ? copyV2(row, escrow, { nowSecs, savedReasonHash: reason ? await sha256Hex(reason) : null })
       : copyV1(row, escrow, { nowSecs, releasedAt: releaseTx?.closedAt ?? null });
     if (problem) return { row, changed: false, problem };
 
@@ -52,8 +81,10 @@ export const createCopyJob = ({
     }
 
     const fields = { ...linkPatch, ...patch };
-    if (Object.keys(fields).length === 0) return { row, changed: false, problem: null };
-    return { row: await db.applyCopy(row.id, ledger, fields), changed: true, problem: null };
+    const hasChanges = Object.keys(fields).length > 0;
+    const saved = hasChanges ? await db.applyCopy(row.id, ledger, fields) : row;
+    const linked = isV2Row(row) && escrow.accepted_at != null ? await linkFreelancer(row, escrow, callerTx) : null;
+    return { row: linked ?? saved, changed: hasChanges || linked !== null, problem: null };
   };
 
   /** A transaction the app has just seen confirmed can still be new to the RPC server that answers here. */
@@ -66,7 +97,7 @@ export const createCopyJob = ({
     return tx;
   };
 
-  const copyFunding = async (row, { callerId = null, justConfirmed = false } = {}) => {
+  const copyFunding = async (row, { justConfirmed = false } = {}) => {
     if (!isTxHash(row.tx_hash)) return { row, changed: false, problem: 'no funding transaction saved' };
     const tx = await (justConfirmed ? readConfirmedTx : stellar.readTransaction)(row.tx_hash);
     const isFunding = tx.invocation?.method === 'fund_task';
@@ -85,7 +116,7 @@ export const createCopyJob = ({
       const linkPatch = { on_chain_task_id: link, explorer_url: `${EXPLORER_TX}${row.tx_hash}` };
       // A v1 escrow that is only funded has no other field to copy, so say it is open here.
       if (isV1Row(row)) linkPatch.status = 'Available';
-      return saveCopy(row, escrow, ledger, { callerId, linkPatch });
+      return saveCopy(row, escrow, ledger, { linkPatch });
     }
     if (!patch.status) return { row, changed: false, problem: null };
     return { row: await db.applyCopy(row.id, null, patch), changed: true, problem: null };
@@ -102,27 +133,42 @@ export const createCopyJob = ({
     return result;
   };
 
+  /** Remembers whose accept_task is about to be sent. Returns why it can't, or null once it is saved. */
+  const registerAccept = async (row, { callerId, signedAccept }) => {
+    const id = Number(row.on_chain_task_id);
+    const hash = isV2Row(row) && id
+      ? stellar.readSignedAccept(signedAccept, { wallet: row.freelancer_wallet, escrowId: id })
+      : null;
+    if (!hash) return 'not an accept of this payment signed by its freelancer wallet';
+
+    // Once sent, a signed transaction is public and anyone could show it here. Stellar keeps transactions for a week
+    // only, but the escrow itself always remembers that it was accepted.
+    const [tx, { tasks }] = await Promise.all([stellar.readTransaction(hash), stellar.readV2Tasks([id])]);
+    const escrow = tasks.get(id);
+    if (!escrow || mismatch(row, escrow)) return 'this payment does not match its escrow';
+    if (tx.status !== 'NOT_FOUND' || escrow.accepted_at != null) return 'this payment was already accepted on Stellar';
+
+    return (await db.registerAccept(row.id, hash, callerId)) ? null : 'this account cannot accept this payment';
+  };
+
   /** One payment, for a signed-in user. */
-  const copyOne = async (row, { callerId, txHash }) => {
+  const copyOne = async (row, { txHash }) => {
     if (!isV1Row(row) && !isV2Row(row)) return { row, changed: false, problem: 'unsupported contract' };
     if (row.status === 'Failed') return { row, changed: false, problem: null };
-    if (row.status === 'Confirming') return copyFunding(row, { callerId, justConfirmed: txHash === row.tx_hash });
+    if (row.status === 'Confirming') return copyFunding(row, { justConfirmed: txHash === row.tx_hash });
     if (!row.on_chain_task_id) return { row, changed: false, problem: 'no escrow number saved' };
 
     const id = Number(row.on_chain_task_id);
-    const tx = isTxHash(txHash) ? await readConfirmedTx(txHash) : null;
-    const { tasks, ledger } = await readEscrows(row, [id], tx?.ledger ?? 0);
+    const callerTx = isTxHash(txHash) ? { hash: txHash, ...(await readConfirmedTx(txHash)) } : null;
+    const { tasks, ledger } = await readEscrows(row, [id], callerTx?.ledger ?? 0);
     const escrow = tasks.get(id);
     if (!escrow) return { row, changed: false, problem: 'escrow not readable on Stellar' };
 
     // v1 emits no events, so its release link is saved only when the transaction really is that release.
-    const call = tx?.status === 'SUCCESS' ? tx.invocation : null;
+    const call = callerTx?.status === 'SUCCESS' ? callerTx.invocation : null;
     const isThisRelease = isV1Row(row) && call?.method === 'approve_task' &&
       call.contractId === V1_CONTRACT_ID && Number(call.args[0]) === id;
-    return saveCopy(row, escrow, ledger, {
-      callerId,
-      releaseTx: isThisRelease ? { hash: txHash, closedAt: tx.closedAt } : null,
-    });
+    return saveCopy(row, escrow, ledger, { callerTx, releaseTx: isThisRelease ? callerTx : null });
   };
 
   /** Every unfinished payment. One payment that can't be copied never stops the others. */
@@ -171,7 +217,7 @@ export const createCopyJob = ({
     return summary;
   };
 
-  return { copyOne, copyAll };
+  return { copyOne, copyAll, registerAccept };
 };
 
 export const createHandler = ({ job, db, getUserId, corsHeaders = {}, log = console }) => {
@@ -195,7 +241,13 @@ export const createHandler = ({ job, db, getUserId, corsHeaders = {}, log = cons
       const row = await db.rowById(body.taskId);
       if (!row) return reply(404, { error: 'Unknown payment.' });
 
-      const { row: task, problem } = await job.copyOne(row, { callerId, txHash: body.txHash });
+      if (body.signedAccept !== undefined) {
+        const refused = await job.registerAccept(row, { callerId, signedAccept: body.signedAccept });
+        if (refused) log.warn(`[copy-escrow-status] ${row.id}: ${refused}`);
+        return reply(200, { registered: !refused, problem: refused });
+      }
+
+      const { row: task, problem } = await job.copyOne(row, { txHash: body.txHash });
       if (problem) log.warn(`[copy-escrow-status] ${row.id}: ${problem}`);
       return reply(200, { task, problem });
     } catch (err) {

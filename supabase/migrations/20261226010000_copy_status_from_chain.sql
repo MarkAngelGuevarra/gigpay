@@ -117,7 +117,7 @@ declare
     'proof_hash', 'proof_attached', 'submitted_at',
     'disputed_at', 'disputed_by', 'disputed_by_wallet', 'dispute_reason_hash', 'dispute_reason', 'dispute_resolved_at',
     'release_tx_hash', 'refund_tx_hash', 'settlement_tx_hash', 'completed_at',
-    'client_payout_stroops', 'freelancer_payout_stroops', 'freelancer_id'
+    'client_payout_stroops', 'freelancer_payout_stroops'
   ];
   fields jsonb := p_fields;
   field text;
@@ -152,18 +152,6 @@ begin
     raise exception 'GigPay: a payment cannot be moved to another escrow' using errcode = '42501';
   end if;
 
-  -- The account that accepted: a freelancer account, once, and never the client's own.
-  if fields ? 'freelancer_id' and (
-    saved.freelancer_id is not null
-    or fields ->> 'freelancer_id' = saved.client_id::text
-    or not exists (
-      select 1 from public.profiles p
-      where p.id = (fields ->> 'freelancer_id')::uuid and p.role = 'freelancer'
-    )
-  ) then
-    fields := fields - 'freelancer_id';
-  end if;
-
   -- The job may clear a reason it read a moment ago. Text saved since then stays when it matches Stellar's fingerprint.
   if fields ? 'dispute_reason' and saved.dispute_reason is not null
      and encode(sha256(convert_to(btrim(saved.dispute_reason), 'UTF8')), 'hex')
@@ -196,9 +184,71 @@ begin
          completed_at = saved.completed_at,
          client_payout_stroops = saved.client_payout_stroops,
          freelancer_payout_stroops = saved.freelancer_payout_stroops,
-         freelancer_id = saved.freelancer_id,
          chain_ledger = coalesce(p_ledger, t.chain_ledger)
    where t.id = p_task_id
+  returning t.* into saved;
+  return saved;
+end;
+$$;
+
+-- 6. Which account signed each accept_task, saved before that transaction is sent. The job checks the freelancer wallet's
+-- signature first (registerAccept in handler.js). A transaction belongs to the first account that registered it.
+create table if not exists public.accept_registrations (
+  task_id uuid not null references public.tasks(id) on delete cascade,
+  tx_hash text not null unique check (tx_hash ~ '^[0-9a-f]{64}$'),
+  freelancer_id uuid not null references public.profiles(id) on delete cascade,
+  registered_at timestamptz not null default now(),
+  primary key (task_id, tx_hash)
+);
+alter table public.accept_registrations enable row level security;
+revoke all on public.accept_registrations from public, anon, authenticated, service_role;
+grant select on public.accept_registrations to service_role;
+
+-- True when this account may accept this payment and the transaction is now registered to it: a freelancer account,
+-- never the client's own.
+create or replace function public.register_accept(p_task_id uuid, p_tx_hash text, p_freelancer_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.accept_registrations (task_id, tx_hash, freelancer_id)
+  select t.id, p_tx_hash, p.id
+    from public.tasks t
+    join public.profiles p on p.id = p_freelancer_id and p.role = 'freelancer'
+   where t.id = p_task_id
+     and t.contract_id = 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB'
+     and t.on_chain_task_id is not null
+     and t.client_id is distinct from p.id
+  on conflict do nothing;
+
+  return exists (
+    select 1 from public.accept_registrations a
+     where a.tx_hash = p_tx_hash and a.task_id = p_task_id and a.freelancer_id = p_freelancer_id
+  );
+end;
+$$;
+
+-- The only way the job attaches a freelancer's account: from the registration of the accept_task that Stellar confirmed.
+-- It must have been registered before that ledger closed (Stellar counts whole seconds), so nobody can claim an accept
+-- they first saw on the network.
+create or replace function public.link_accepted_freelancer(p_task_id uuid, p_tx_hash text, p_closed_at timestamptz)
+returns public.tasks
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  saved public.tasks;
+begin
+  update public.tasks t
+     set freelancer_id = a.freelancer_id
+    from public.accept_registrations a
+   where t.id = p_task_id
+     and a.task_id = t.id
+     and a.tx_hash = p_tx_hash
+     and date_trunc('second', a.registered_at) <= p_closed_at
   returning t.* into saved;
   return saved;
 end;
@@ -208,6 +258,10 @@ $$;
 revoke all on function public.chain_copy_start(integer) from public, anon, authenticated;
 revoke all on function public.chain_copy_queue(boolean) from public, anon, authenticated;
 revoke all on function public.apply_chain_copy(uuid, bigint, jsonb) from public, anon, authenticated;
+revoke all on function public.register_accept(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function public.link_accepted_freelancer(uuid, text, timestamptz) from public, anon, authenticated;
 grant execute on function public.chain_copy_start(integer) to service_role;
 grant execute on function public.chain_copy_queue(boolean) to service_role;
 grant execute on function public.apply_chain_copy(uuid, bigint, jsonb) to service_role;
+grant execute on function public.register_accept(uuid, text, uuid) to service_role;
+grant execute on function public.link_accepted_freelancer(uuid, text, timestamptz) to service_role;

@@ -512,6 +512,10 @@ BEGIN
       'SELECT public.chain_copy_start(0)',
       'SELECT * FROM public.chain_copy_queue(true)',
       'SELECT * FROM public.chain_copy_runs',
+      format('SELECT public.register_accept(%L, repeat(''4'', 64), %L)', t_id, f1),
+      format('SELECT public.link_accepted_freelancer(%L, repeat(''4'', 64), now())', t_id),
+      'SELECT * FROM public.accept_registrations',
+      format('INSERT INTO public.accept_registrations (task_id, tx_hash, freelancer_id) VALUES (%L, repeat(''4'', 64), %L)', t_id, f2),
       'UPDATE public.chain_copy_runs SET started_at = null'
     ] LOOP
       blocked := false;
@@ -540,7 +544,7 @@ BEGIN
   -- Only columns copied from Stellar can be set, and never another escrow's number
   FOREACH bad_fields IN ARRAY ARRAY[
     '{"amount":500}', '{"client_id":null}', '{"client_wallet":"x"}', '{"title":"x"}', '{"tx_hash":"x"}',
-    '{"chain_ledger":1}', '{"on_chain_task_id":880002}'
+    '{"chain_ledger":1}', '{"on_chain_task_id":880002}', jsonb_build_object('freelancer_id', f1)::text
   ]::jsonb[] LOOP
     blocked := false;
     BEGIN
@@ -557,13 +561,41 @@ BEGIN
   saved := public.apply_chain_copy(t_id, NULL, '{"status":"Failed"}');
   IF saved.status <> 'Available' THEN RAISE EXCEPTION 'A linked payment became %', saved.status; END IF;
 
-  -- Accepting attaches a freelancer account: not the client, and never a second one
-  saved := public.apply_chain_copy(t_id, 110, jsonb_build_object('status', 'In Progress', 'freelancer_id', c1));
-  IF saved.freelancer_id IS NOT NULL OR saved.status <> 'In Progress' THEN RAISE EXCEPTION 'The client was attached as freelancer'; END IF;
-  saved := public.apply_chain_copy(t_id, 111, jsonb_build_object('freelancer_id', f1));
-  IF saved.freelancer_id IS DISTINCT FROM f1 THEN RAISE EXCEPTION 'The freelancer was not attached'; END IF;
-  saved := public.apply_chain_copy(t_id, 112, jsonb_build_object('freelancer_id', f2));
-  IF saved.freelancer_id IS DISTINCT FROM f1 THEN RAISE EXCEPTION 'A second freelancer replaced the first'; END IF;
+  -- An accept is registered to one freelancer account before it is sent: never the client's, and never taken over
+  IF public.register_accept(t_id, repeat('4', 64), c1) THEN RAISE EXCEPTION 'A client account registered an accept'; END IF;
+  UPDATE public.tasks SET client_id = f2 WHERE id = t_id;
+  IF public.register_accept(t_id, repeat('4', 64), f2) THEN RAISE EXCEPTION 'The payment''s own client registered its accept'; END IF;
+  UPDATE public.tasks SET client_id = c1 WHERE id = t_id;
+  IF NOT public.register_accept(t_id, repeat('4', 64), f1) THEN RAISE EXCEPTION 'The freelancer could not register'; END IF;
+  IF NOT public.register_accept(t_id, repeat('4', 64), f1) THEN RAISE EXCEPTION 'Asking twice was refused'; END IF;
+  IF public.register_accept(t_id, repeat('4', 64), f2) THEN RAISE EXCEPTION 'A second account took over a registered accept'; END IF;
+  IF public.register_accept('00000000-0000-4000-a000-00000000ffff', repeat('5', 64), f1) THEN RAISE EXCEPTION 'An unknown payment was registered'; END IF;
+  blocked := false;
+  BEGIN
+    PERFORM public.register_accept(t_id, 'not-a-hash', f1);
+  EXCEPTION WHEN check_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'Something that is not a transaction hash was registered'; END IF;
+  blocked := false;
+  BEGIN
+    INSERT INTO public.accept_registrations (task_id, tx_hash, freelancer_id) VALUES (t_id, repeat('6', 64), f2);
+  EXCEPTION WHEN insufficient_privilege THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'The job wrote a registration without its function'; END IF;
+
+  -- Registering attaches nobody. Only that transaction, confirmed after it was registered, does.
+  saved := public.apply_chain_copy(t_id, 110, '{"status":"In Progress"}');
+  IF saved.freelancer_id IS NOT NULL THEN RAISE EXCEPTION 'An account was attached before Stellar confirmed its accept'; END IF;
+  saved := public.link_accepted_freelancer(t_id, repeat('5', 64), now());
+  IF saved.id IS NOT NULL THEN RAISE EXCEPTION 'An unregistered accept attached an account'; END IF;
+  saved := public.link_accepted_freelancer(t_id, repeat('4', 64), now() - interval '2 seconds');
+  IF saved.id IS NOT NULL THEN RAISE EXCEPTION 'An accept registered after Stellar confirmed it attached an account'; END IF;
+  SELECT * INTO saved FROM public.tasks WHERE id = t_id;
+  IF saved.freelancer_id IS NOT NULL THEN RAISE EXCEPTION 'A refused accept still attached an account'; END IF;
+  saved := public.link_accepted_freelancer(t_id, repeat('4', 64), date_trunc('second', now()));
+  IF saved.freelancer_id IS DISTINCT FROM f1 OR saved.status <> 'In Progress' THEN RAISE EXCEPTION 'The freelancer was not attached'; END IF;
 
   -- A dispute raised outside the app, its end, and a slow old read arriving late
   saved := public.apply_chain_copy(t_id, 120, jsonb_build_object('status', 'Disputed', 'disputed_at', '2026-12-26T01:00:00.000Z', 'disputed_by_wallet', w_free, 'dispute_reason_hash', repeat('9', 64)));
