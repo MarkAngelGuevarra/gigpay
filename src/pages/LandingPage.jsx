@@ -12,6 +12,14 @@ import KineticLogoCanvas from '../components/KineticLogoCanvas';
 import VerificationLedgerModal from '../components/VerificationLedgerModal';
 import '../styles/landing.css';
 
+const SOCIAL_LINKS = [
+  { label: 'X (Twitter)', href: 'https://x.com/GigPayPH' },
+  { label: 'Instagram', href: 'https://www.instagram.com/gigpayph/' },
+  { label: 'TikTok', href: 'https://www.tiktok.com/@gigpayph' },
+  { label: 'YouTube', href: 'https://www.youtube.com/@GigPayPH?sub_confirmation=1' },
+  { label: 'LinkedIn', href: 'https://www.linkedin.com/company/gigpayph' },
+];
+
 const LandingPage = () => {
   const { user, activeRole, isSimulationMode, switchRole } = useAuth();
   const [scrolled, setScrolled] = useState(false);
@@ -229,6 +237,21 @@ const LandingPage = () => {
             GitHub
           </a>
         </div>
+
+        <nav aria-label="GigPay on social media" className="flex w-full flex-wrap items-center gap-x-5 gap-y-1">
+          <span>Follow GigPay</span>
+          {SOCIAL_LINKS.map(({ label, href }) => (
+            <a
+              key={label}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] items-center text-[13px] font-medium text-zinc-400 no-underline transition-colors hover:text-zinc-50"
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
       </footer>
 
       {showLedger && <VerificationLedgerModal isOpen={showLedger} onClose={() => setShowLedger(false)} />}

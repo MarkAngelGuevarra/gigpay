@@ -362,6 +362,18 @@ describe('Phase 2 Slice 4: intra-tab sync, portals, double-submit guards, error 
     expect(screen.getByText('Keep 100% of every milestone.')).toBeInTheDocument();
     expect(screen.getByText('Built on open escrow, not blind trust.')).toBeInTheDocument();
 
+    // The footer links to every GigPay account, each in a new tab
+    const socialNav = screen.getByRole('navigation', { name: 'GigPay on social media' });
+    const socialLinks = [...socialNav.querySelectorAll('a')];
+    expect(socialLinks.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['X (Twitter)', 'https://x.com/GigPayPH'],
+      ['Instagram', 'https://www.instagram.com/gigpayph/'],
+      ['TikTok', 'https://www.tiktok.com/@gigpayph'],
+      ['YouTube', 'https://www.youtube.com/@GigPayPH?sub_confirmation=1'],
+      ['LinkedIn', 'https://www.linkedin.com/company/gigpayph'],
+    ]);
+    socialLinks.forEach((link) => expect(link).toHaveAttribute('rel', 'noopener noreferrer'));
+
     // Selecting Freelancer role carries mode=signup&role=freelancer to AuthPage
     const flCta = screen.getByRole('link', { name: /Continue as Freelancer/i });
     expect(flCta).toHaveAttribute('href', '/auth?mode=signup&role=freelancer');
