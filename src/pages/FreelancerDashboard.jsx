@@ -769,7 +769,7 @@ const FreelancerDashboard = () => {
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3.5">
                       <span data-testid={freelancerRevisionsNote ? 'v2-revisions-note' : undefined} className="text-[12.5px] text-[var(--text-muted)]">
-                        {freelancerRevisionsNote || 'When your work is ready, add a link to it and submit it for your client to review.'}
+                        {freelancerRevisionsNote || 'Attach at least one deliverable link before requesting release.'}
                       </span>
                       <button
                         type="button"
