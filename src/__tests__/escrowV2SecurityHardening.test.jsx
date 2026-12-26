@@ -12,12 +12,10 @@ import {
 } from '../lib/stellar.js';
 import {
   V2_ERROR_MAP,
-  V2_RECOVERY_SCAN_LIMIT,
   APPROVE_PROOF_REQUIRED_MESSAGE,
   APPROVE_LIVE_READ_FAILED_MESSAGE,
   deriveV2ActionState,
   checkV2TaskBinding,
-  findFundedV2EscrowId,
   submitV2ApproveTask,
 } from '../lib/escrowV2.js';
 import useEscrowV2State from '../hooks/useEscrowV2State.js';
@@ -229,41 +227,6 @@ describe('Sprint 2 D3.3 — Escrow v2 security hardening', () => {
       const accepted = run({}, async () => onChain({ statusName: 'Accepted' }));
       await accepted.promise;
       expect(accepted.execute).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe('6. Confirming recovery scan', () => {
-    const scan = (counter, matchIds) => {
-      const reads = [];
-      const readTask = vi.fn(async (id) => {
-        reads.push(id);
-        return matchIds.includes(id)
-          ? onChain({ id, statusName: 'Funded' })
-          : onChain({ id, client: OTHER, statusName: 'Funded' });
-      });
-      return {
-        reads,
-        result: findFundedV2EscrowId(
-          { clientWallet: CLIENT, freelancerWallet: FREELANCER, amount: '0.1', tokenAddress: 'CTOK' },
-          { readCounter: async () => counter, readTask }
-        ),
-      };
-    };
-
-    it('scans the last 100 escrows (was 20) in batches', async () => {
-      expect(V2_RECOVERY_SCAN_LIMIT).toBe(100);
-      const inWindow = scan(150, [60]);
-      expect(await inWindow.result).toBe(60);
-      expect(inWindow.reads).toHaveLength(100);
-      expect(Math.min(...inWindow.reads)).toBe(51);
-
-      const outside = scan(150, [40]);
-      expect(await outside.result).toBeNull();
-    });
-
-    it('returns null when more than one escrow matches', async () => {
-      const dup = scan(30, [29, 12]);
-      expect(await dup.result).toBeNull();
     });
   });
 

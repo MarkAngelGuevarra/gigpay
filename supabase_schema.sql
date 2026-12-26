@@ -1,7 +1,8 @@
 -- =========================================================================
--- GIGPAY SNAPSHOT REFERENCE SCHEMA (SYNCHRONIZED WITH supabase/migrations/)
--- Authoritative incremental migrations live in `supabase/migrations/` for
--- `supabase db reset`. Do not re-run this file over an already migrated DB.
+-- GIGPAY REFERENCE SCHEMA: A SNAPSHOT FROM BEFORE ESCROW V2
+-- The full, current schema is `supabase/migrations/` (`supabase db reset`).
+-- Escrow v2 and the blockchain copy (December 2026) are only there.
+-- Do not re-run this file over an already migrated DB.
 -- =========================================================================
 
 -- 1. Profiles table linked to auth.users

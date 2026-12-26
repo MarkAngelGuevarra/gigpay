@@ -176,9 +176,26 @@ describe('No secret key ever leaves the browser', () => {
     await waitFor(() => expect(payments.tasks).toHaveLength(1));
 
     const [{ id }] = network.rows;
+    // Sprint 2 D3: when GigPay can't save whose accept this is, the signed transaction is never sent.
+    network.isCopyJobDown = true;
+    let refusal;
+    await sign(() => payments.updateTaskStatus(id, 'In Progress', true).catch((err) => { refusal = err; }));
+    expect(refusal.message).toMatch(/nothing was sent/);
+    expect(signedSteps()).toEqual([]);
+    expect(payments.tasks[0]).toMatchObject({ status: 'Available' });
+    expect(payments.tasks[0].freelancer_id).toBeFalsy();
+
+    network.isCopyJobDown = false;
     await sign(() => payments.updateTaskStatus(id, 'In Progress', true));
+    expect(network.rows[0]).toMatchObject({ status: 'In Progress', freelancer_id: userFor('freelancer').id });
     await sign(() => payments.submitProofOfWork(id, { githubPrUrl: 'https://example.com/work', notes: 'Done' }));
     expect(signedSteps()).toEqual(['accept_task', 'submit_work']);
+    expect(network.rows[0]).toMatchObject({ status: 'Under Review', github_pr_url: 'https://example.com/work' });
+    await recorder.settled();
+    const lastOf = (text) => recorder.sent.findLastIndex((entry) => entry.text.includes(text));
+    const firstSend = recorder.sent.findIndex((entry) => entry.text.includes('"sendTransaction"'));
+    expect(lastOf('signedAccept')).toBeGreaterThan(-1);
+    expect(lastOf('signedAccept')).toBeLessThan(firstSend);
 
     click(/Sign Out/);
     fireEvent.click(await screen.findByRole('button', { name: /Back up first/ }));
@@ -249,13 +266,31 @@ describe('No server or repository holds a secret key', () => {
 
   it('no server code can sign for Stellar, and the funding key is removed for good', () => {
     const server = files.filter((file) => /^(supabase|api)\//.test(file));
-    const signing = /stellar-sdk|stellar-base|fromSecret|Keypair|vault\.create_secret/;
+    // Checking a signature is allowed: Keypair.fromPublicKey(...).verify(hash, sig.signature()). Making one isn't.
+    const signing = /fromSecret|new Keypair|Keypair\s*\.(?!fromPublicKey\()|Keypair\s+as|new TransactionBuilder|\.sign(?!ature\(\))\w*\(|(send|simulate|prepare)Transaction|vault\.create_secret/;
+    for (const makesSignatures of ['Keypair.random()', 'Keypair.master(x)', 'new Keypair(x)', 'tx.sign(k)', 'k.signDecorated(h)', 'tx.signHashX(p)']) {
+      expect(makesSignatures).toMatch(signing);
+    }
     expect(server.filter((file) => signing.test(read(file)))).toEqual([]);
+
+    // The copy job (Sprint 2 D3) reads the contracts: one file, and only with these read-only Stellar RPC methods.
+    const job = 'supabase/functions/copy-escrow-status';
+    const usesStellar = (file) => /stellar-(sdk|base)|soroban-rpc/.test(read(file));
+    expect(server.filter(usesStellar).sort()).toEqual([`${job}/deno.json`, `${job}/stellarReader.js`]);
+    const rpcMethods = [...read(`${job}/stellarReader.js`).matchAll(/\bcall\('(\w+)'/g)].map((found) => found[1]);
+    expect([...new Set(rpcMethods)].sort()).toEqual(['getEvents', 'getHealth', 'getLedgerEntries', 'getTransaction']);
 
     const removal = 'supabase/migrations/20261224090000_remove_practice_wallet_funding_pool.sql';
     expect(server).toContain(removal);
     const later = server.filter((file) => file > removal && file.startsWith('supabase/migrations/'));
     expect(later.filter((file) => /decrypted_secrets|pool_secret/.test(read(file)))).toEqual([]);
-    expect(files.filter((file) => file.startsWith('src/') && !file.includes('__tests__') && /functions\s*\.\s*invoke\(/.test(read(file)))).toEqual([]);
+    // The app calls one server function. It sends a payment's id with a public transaction hash, or with the signed
+    // accept_task that goes to Stellar right after. Neither holds a secret key.
+    expect(files.filter((file) => file.startsWith('src/') && !file.includes('__tests__') && /functions\s*\.\s*invoke\(/.test(read(file))))
+      .toEqual(['src/lib/chainCopy.js']);
+    expect(read('src/lib/chainCopy.js').match(/askCopyJob\(.*\);/g)).toEqual([
+      'askCopyJob({ taskId, ...(isConfirmedTxHash(txHash) ? { txHash } : {}) });',
+      'askCopyJob({ taskId, signedAccept });',
+    ]);
   });
 });

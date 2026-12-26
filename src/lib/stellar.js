@@ -1063,23 +1063,6 @@ export const sendAndConfirm = async (signedTx, { server = sorobanServer, poll = 
   return pollResult;
 };
 
-/**
- * Looks up a fund_task transaction that was still pending when the client's page gave up waiting.
- * Returns { status: 'SUCCESS', onChainTaskId } | { status: 'FAILED' } | { status: 'NOT_FOUND' }.
- */
-export const getFundTaskOutcome = async (txHash, { server = sorobanServer } = {}) => {
-  if (isOfflineDemoEnabled() && server === sorobanServer) {
-    return { status: 'NOT_FOUND' };
-  }
-  const tx = await withTimeout(server.getTransaction(txHash), NETWORK_RPC_TIMEOUT_MS);
-  if (tx.status === 'SUCCESS') {
-    let onChainTaskId = null;
-    try { onChainTaskId = tx.returnValue ? Number(StellarSdk.scValToNative(tx.returnValue)) : null; } catch { /* no return value */ }
-    return { status: 'SUCCESS', onChainTaskId };
-  }
-  return { status: tx.status === 'FAILED' ? 'FAILED' : 'NOT_FOUND' };
-};
-
 export const FREELANCER_ADDRESS_REQUIRED_MESSAGE =
   "Add your freelancer's payout address first. It starts with G and is 56 characters; they copy it from their GigPay dashboard. No money was locked.";
 export const FREELANCER_ADDRESS_INVALID_MESSAGE =
@@ -1300,63 +1283,6 @@ export const getOnChainTask = async (onChainTaskId, { server = sorobanServer } =
 };
 
 /**
- * Finds the escrow ID of a confirmed fund_task whose return value the RPC didn't give us.
- * The contract issues IDs 1, 2, 3... (ledger order), so this reads get_task upward until the first missing ID
- * and returns the ID only when exactly ONE open escrow has this client, freelancer, amount and token
- * (our own escrow is always one of them). Ambiguous or no match -> null; never a guess, because approve_task
- * pays whichever escrow the ID names. Throws when Soroban RPC can't answer, so the caller can retry later.
- */
-export const findFundedEscrowId = async (
-  { clientWallet, freelancerWallet, amount, tokenAddress = NATIVE_SAC_CONTRACT_ID },
-  { readTask = getOnChainTask, maxId = 1000 } = {}
-) => {
-  let stroops = null;
-  try {
-    stroops = parseXlmToStroops(amount);
-  } catch {
-    stroops = null;
-  }
-  if (!clientWallet || !freelancerWallet || stroops === null) return null;
-  const matches = [];
-  for (let id = 1; id <= maxId; id++) {
-    const t = await readTask(id);
-    if (!t) return matches.length === 1 ? matches[0] : null;
-    if (t.client === clientWallet && t.freelancer === freelancerWallet && t.amount === stroops &&
-        t.token === tokenAddress && t.is_funded && !t.is_approved) {
-      matches.push(id);
-    }
-  }
-  return null; // didn't reach the end of the list: not sure enough to pick an ID
-};
-
-/**
- * Decides what a "Confirming" task (funding sent, not confirmed while the client waited) becomes, from the
- * chain's answer for its fund transaction. Returns the fields to apply, or null to check again later.
- *  - SUCCESS with an escrow ID -> Available with that ID.
- *  - SUCCESS without a return value -> look the ID up (findFundedEscrowId); if it can't be pinned down the task
- *    still becomes Available (the money is locked; escrowIdUnknown is a local flag, not a DB column).
- *  - FAILED, or still unknown after 5 minutes (Soroban transactions expire long before that) -> Failed.
- */
-export const resolveConfirmingFunding = async (task, outcome, { findEscrowId = findFundedEscrowId, now = Date.now() } = {}) => {
-  if (outcome?.status === 'SUCCESS') {
-    const onChainTaskId = outcome.onChainTaskId || await findEscrowId({
-      clientWallet: task.client_wallet,
-      freelancerWallet: task.freelancer_wallet,
-      amount: task.amount
-    });
-    return onChainTaskId
-      ? { status: 'Available', on_chain_task_id: onChainTaskId, is_simulated: false }
-      : { status: 'Available', is_simulated: false, escrowIdUnknown: true };
-  }
-  const createdMs = Date.parse(task?.created_at || '');
-  const staleOrInvalidTimestamp = !Number.isFinite(createdMs) || (now - createdMs > 5 * 60 * 1000);
-  if (outcome?.status === 'FAILED' || (outcome?.status === 'NOT_FOUND' && staleOrInvalidTimestamp)) {
-    return { status: 'Failed' };
-  }
-  return null;
-};
-
-/**
  * Assembles and simulates a Soroban approve_task invocation.
  * Releases the escrowed funds from contract to the designated freelancer.
  *
@@ -1562,6 +1488,7 @@ export const submitApproveTask = async (
 /**
  * Shared Soroban operation preparation, confirmation screen and signing (connected wallet or practice wallet),
  * pre-send onSigned persistence hook, and confirmation polling used by Escrow v2 entrypoints.
+ * When onSigned throws, nothing is sent.
  */
 export const signAndSubmitSorobanOperation = async (
   { signerAddress, operation, offlineDemo = false, onSigned = null },
@@ -1611,7 +1538,7 @@ export const signAndSubmitSorobanOperation = async (
 
     if (typeof onSigned === 'function') {
       try {
-        await onSigned({ hash: signedTx.hash().toString('hex'), signerAddress: effectiveSigner });
+        await onSigned({ hash: signedTx.hash().toString('hex'), signedXdr: signedTx.toXDR(), signerAddress: effectiveSigner });
       } catch (saveErr) {
         throw Object.assign(
           new Error(saveErr?.message || "GigPay couldn't save this update, so nothing was sent and no money moved. Please try again."),

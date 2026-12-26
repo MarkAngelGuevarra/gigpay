@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import * as StellarSdk from '@stellar/stellar-sdk';
 
 // Sprint 2 D3.4: tasks are routed to the escrow contract they were funded on.
@@ -89,6 +89,8 @@ describe('TaskContext routes each task to its own escrow contract', () => {
   let rows;
   let updates;
   let inserts;
+  let copies; // requests to the copy job
+  let chainCopy; // what the copy job finds on Stellar for a task, or an Error
   let auth;
   let v2Mocks;
   let v1Mocks;
@@ -119,7 +121,14 @@ describe('TaskContext routes each task to its own escrow contract', () => {
           subscribe: function () { return this; },
         })),
         removeChannel: vi.fn(),
-        functions: { invoke: vi.fn() },
+        functions: {
+          invoke: vi.fn(async (name, { body }) => {
+            copies.push({ name, ...body });
+            if (chainCopy instanceof Error) return { data: null, error: chainCopy };
+            const saved = [...rows, ...inserts].find((t) => t.id === body.taskId);
+            return { data: { task: { ...saved, chain_ledger: 500, ...chainCopy }, problem: null }, error: null };
+          }),
+        },
       },
     }));
 
@@ -192,6 +201,8 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     rows = [];
     updates = [];
     inserts = [];
+    copies = [];
+    chainCopy = {};
     auth = {
       user: { id: FREELANCER_ID, email: 'f@gigpay.local' },
       publicKey: FREELANCER_WALLET,
@@ -237,8 +248,9 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     });
   });
 
-  it('submits v2 work on-chain with the deliverables hash, then saves proof_hash and refreshes the card', async () => {
+  it('submits v2 work on-chain with the deliverables hash, then saves only the links and refreshes the card', async () => {
     rows = [v2Task()];
+    chainCopy = { status: 'Under Review', proof_hash: 'e'.repeat(64), proof_attached: true };
     await setupMocks();
     const ref = await mountTasks([v2Task()]);
     const refreshEvents = [];
@@ -257,7 +269,12 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     expect(v2Mocks.submitV2SubmitWork).toHaveBeenCalledTimes(1);
     const call = v2Mocks.submitV2SubmitWork.mock.calls[0][0];
     expect(call).toMatchObject({ freelancerAddress: FREELANCER_WALLET, taskId: 7, proofHash: expected.hex, contractId: V2_ID });
-    expect(updates.at(-1)).toMatchObject({ status: 'Under Review', proof_hash: expected.hex, proof_attached: true });
+    // The app saves the user's own words; the status and the fingerprint come from the copy job.
+    expect(updates).toEqual([{ github_pr_url: 'https://github.com/x/y/pull/1', doc_url: null, loom_url: null, submission_notes: 'v1 of the logo' }]);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: v2Task().id, txHash: TX }]);
+    expect(ref.current.tasks[0]).toMatchObject({
+      status: 'Under Review', proof_hash: 'e'.repeat(64), github_pr_url: 'https://github.com/x/y/pull/1', submission_notes: 'v1 of the logo',
+    });
     expect(refreshEvents).toContain(7);
   });
 
@@ -289,6 +306,7 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     const reviewed = 'f'.repeat(64);
     const task = v2Task({ status: 'Under Review', proof_hash: reviewed, proof_attached: true });
     rows = [task];
+    chainCopy = { status: 'Completed', release_tx_hash: TX };
     await setupMocks();
     const ref = await mountTasks([task]);
 
@@ -303,12 +321,15 @@ describe('TaskContext routes each task to its own escrow contract', () => {
       expectedProofHash: reviewed,
       contractId: V2_ID,
     }));
-    expect(updates.at(-1)).toMatchObject({ status: 'Completed', release_tx_hash: TX });
+    expect(updates).toEqual([]);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id, txHash: TX }]);
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Completed', release_tx_hash: TX });
   });
 
   it('accepts a v2 task on-chain instead of the v1 signature-only step', async () => {
     const task = v2Task({ status: 'Available', freelancer_id: null });
     rows = [task];
+    chainCopy = { status: 'In Progress', freelancer_id: FREELANCER_ID };
     await setupMocks();
     const ref = await mountTasks([task]);
     await act(async () => {
@@ -316,13 +337,74 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     });
     expect(v1Mocks.requestWalletSignature).not.toHaveBeenCalled();
     expect(v2Mocks.submitV2AcceptTask).toHaveBeenCalledWith(expect.objectContaining({ freelancerAddress: FREELANCER_WALLET, taskId: 7 }));
-    expect(updates.at(-1)).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID });
+    expect(updates).toEqual([]);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id, txHash: TX }]);
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID });
+
+    // What runs between signing and sending: this payment and the signed transaction, or an error that stops the send.
+    const { onSigned } = v2Mocks.submitV2AcceptTask.mock.calls[0][0];
+    copies = [];
+    await expect(onSigned({ hash: TX, signedXdr: 'AAAA' })).rejects.toThrow(/nothing was sent/);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id, signedAccept: 'AAAA' }]);
+  });
+
+  it('keeps an accepted v2 task on screen when the copy job cannot be reached, until the scheduled run saves it', async () => {
+    const task = v2Task({ status: 'Available', freelancer_id: null });
+    rows = [task];
+    chainCopy = new Error('offline');
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await act(async () => {
+      await ref.current.updateTaskStatus(task.id, 'In Progress', true);
+    });
+    expect(ref.current.tasks[0].status).toBe('In Progress');
+
+    rows = [v2Task({ chain_ledger: 490 })];
+    copies = [];
+    await act(async () => { await ref.current.refreshTasks(); });
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID, chain_ledger: 490 });
+    expect(copies).toEqual([]);
+  });
+
+  it('keeps a just-accepted v2 task in the freelancer\'s list when the copy has its status but not their account yet', async () => {
+    const task = v2Task({ status: 'Available', freelancer_id: null });
+    rows = [task];
+    chainCopy = { status: 'In Progress', freelancer_id: null };
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await act(async () => {
+      await ref.current.updateTaskStatus(task.id, 'In Progress', true);
+    });
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'In Progress', freelancer_id: FREELANCER_ID, chain_ledger: 500 });
+  });
+
+  it('shows a dispute raised outside GigPay, and saves only the reason for one raised here', async () => {
+    const task = v2Task();
+    rows = [task];
+    chainCopy = { status: 'Disputed', disputed_at: '2026-12-26T01:00:00+00:00', disputed_by_wallet: FREELANCER_WALLET, dispute_reason: null };
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await act(async () => {
+      await ref.current.raiseDispute(task.id, '  Wrong file  ');
+    });
+    expect(updates).toEqual([{ dispute_reason: 'Wrong file' }]);
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Disputed', dispute_reason: 'Wrong file', disputed_at: '2026-12-26T01:00:00+00:00' });
+
+    // Resumed, then paused again from the command line: the new pause replaces the old one, without its old reason.
+    rows = [{ ...task, status: 'Disputed', chain_ledger: 900, disputed_at: '2026-12-26T03:00:00+00:00', disputed_by_wallet: CLIENT_WALLET, dispute_reason: null }];
+    await act(async () => { await ref.current.refreshTasks(); });
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Disputed', disputed_by_wallet: CLIENT_WALLET, dispute_reason: null });
+    const { getDisputeMetadata } = await import('../lib/disputeMetadata.js');
+    expect(getDisputeMetadata(ref.current.tasks[0], FREELANCER_ID)).toMatchObject({
+      raisedBy: 'the client', reasonText: "the reason wasn't written in GigPay",
+    });
   });
 
   it('funds new tasks on Escrow v2 with no arbitrator and stores the v2 deadlines', async () => {
     vi.stubEnv('VITE_GIGPAY_ESCROW_CONTRACT_ID', V2_ID);
     auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
     auth.publicKey = CLIENT_WALLET;
+    chainCopy = { status: 'Available', on_chain_task_id: 9 };
     await setupMocks();
     const ref = await mountTasks([]);
 
@@ -341,44 +423,132 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     );
     expect(inserts.at(-1)).toMatchObject({
       contract_id: V2_ID,
-      on_chain_task_id: 9,
+      status: 'Confirming',
+      tx_hash: TX,
       accept_deadline: new Date(1_900_000_000 * 1000).toISOString(),
       delivery_deadline: new Date(1_900_600_000 * 1000).toISOString(),
       review_window_secs: 259_200,
     });
     expect(inserts.at(-1).arbitrator_wallet ?? null).toBeNull();
+    // Only the copy job opens the payment and gives it its escrow number.
+    expect(inserts.at(-1)).not.toHaveProperty('on_chain_task_id');
+    expect(updates).toEqual([]);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: inserts.at(-1).id, txHash: TX }]);
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Available', on_chain_task_id: 9 });
   });
 
-  it('records a v2 cancel as Refunded only with the confirmed transaction hash', async () => {
+  it.each([
+    ['opens a confirming payment once the copy job links its escrow', { status: 'Available', on_chain_task_id: 9 }, ['Available', 9]],
+    ['drops a confirming payment the copy job found to have failed', { status: 'Failed' }, ['Failed', null]],
+    ['keeps waiting while the copy job is not sure yet', {}, ['Confirming', null]],
+  ])('%s', async (_name, found, expected) => {
+    auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
+    auth.publicKey = CLIENT_WALLET;
+    const task = v2Task({ status: 'Confirming', on_chain_task_id: null, freelancer_id: null });
+    rows = [task];
+    chainCopy = found;
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await waitFor(() => expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id }]));
+    await waitFor(() => expect([ref.current.tasks[0].status, ref.current.tasks[0].on_chain_task_id]).toEqual(expected));
+    expect(updates).toEqual([]);
+  });
+
+  it.each([
+    ['Failed', { status: 'Failed' }, /no money was locked/, 0],
+    ['open', { status: 'Available', on_chain_task_id: 9 }, /is confirmed on Stellar/, 1],
+  ])('tells the client once when a refresh finds the scheduled job already marked the payment %s', async (_name, found, message, left) => {
+    auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
+    auth.publicKey = CLIENT_WALLET;
+    const task = v2Task({ status: 'Confirming', on_chain_task_id: null, freelancer_id: null });
+    rows = [{ ...task, ...found }];
+    chainCopy = new Error('offline'); // only the refresh brings the answer
+    await setupMocks();
+    const ref = await mountTasks([task]);
+    await waitFor(() => expect(screen.getAllByText(message)).toHaveLength(1));
+    await act(async () => { await ref.current.refreshTasks(); });
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(ref.current.tasks).toHaveLength(left);
+  });
+
+  it('saves work links before asking for the copy, and again after it when they were refused', async () => {
+    rows = [v2Task()];
+    chainCopy = { status: 'Under Review' };
+    await setupMocks();
+    const { supabase } = await import('../lib/supabase.js');
+    const order = [];
+    const invoke = supabase.functions.invoke;
+    supabase.functions.invoke = vi.fn((...args) => { order.push('copy'); return invoke(...args); });
+    const from = supabase.from;
+    let refuse = false;
+    supabase.from = vi.fn((...args) => ({
+      ...from(...args),
+      update: () => {
+        order.push('links');
+        const data = refuse ? [] : [{ id: 'ok' }];
+        refuse = false;
+        return { eq: () => ({ select: () => Promise.resolve({ data, error: null }) }) };
+      },
+    }));
+    const ref = await mountTasks([v2Task()]);
+    const work = { githubPrUrl: 'https://github.com/x/y/pull/1', notes: 'first' };
+    await act(async () => { await ref.current.submitProofOfWork(v2Task().id, work); });
+    expect(order).toEqual(['links', 'copy']);
+
+    order.length = 0;
+    refuse = true;
+    await act(async () => { await ref.current.submitProofOfWork(v2Task().id, work); });
+    expect(order).toEqual(['links', 'copy', 'links']);
+  });
+
+  it('sends a v1 release link again when the shared record lacks it, and stops after three tries', async () => {
+    auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
+    auth.publicKey = CLIENT_WALLET;
+    const released = v1Task({ status: 'Completed', release_tx_hash: TX });
+    rows = [{ ...released, release_tx_hash: null }];
+    chainCopy = new Error('offline');
+    await setupMocks();
+    const ref = await mountTasks([released]);
+    for (let i = 0; i < 5; i++) await act(async () => { await ref.current.refreshTasks(); });
+    expect(copies).toEqual(Array(3).fill({ name: 'copy-escrow-status', taskId: released.id, txHash: TX }));
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Completed', release_tx_hash: TX });
+  });
+
+  it('shows a v2 cancel as Refunded and has the copy job save it', async () => {
     auth.user = { id: CLIENT_ID, email: 'c@gigpay.local' };
     auth.publicKey = CLIENT_WALLET;
     const task = v2Task({ status: 'Available', freelancer_id: null });
     rows = [task];
+    chainCopy = { status: 'Refunded', refund_tx_hash: TX };
     await setupMocks();
     const ref = await mountTasks([task]);
     await act(async () => {
       await ref.current.cancelV2Task(task.id);
     });
     expect(v2Mocks.submitV2CancelTask).toHaveBeenCalledWith(expect.objectContaining({ clientAddress: CLIENT_WALLET, taskId: 7 }));
-    expect(updates.at(-1)).toEqual({ status: 'Refunded', refund_tx_hash: TX });
+    expect(updates).toEqual([]);
+    expect(copies).toEqual([{ name: 'copy-escrow-status', taskId: task.id, txHash: TX }]);
+    expect(ref.current.tasks[0]).toMatchObject({ status: 'Refunded', refund_tx_hash: TX });
   });
 
   it('records a freelancer refund as Settled with the full amount waiting for the client to claim', async () => {
     const task = v2Task({ status: 'Under Review' });
     rows = [task];
+    chainCopy = new Error('offline'); // what the app shows by itself, from the confirmed transaction
     await setupMocks();
     const ref = await mountTasks([task]);
     await act(async () => {
       await ref.current.refundV2ByFreelancer(task.id);
     });
     expect(v2Mocks.submitV2RefundByFreelancer).toHaveBeenCalledWith(expect.objectContaining({ freelancerAddress: FREELANCER_WALLET, taskId: 7 }));
-    expect(updates.at(-1)).toEqual({
+    expect(updates).toEqual([]);
+    expect(copies).toHaveLength(1);
+    expect(ref.current.tasks[0]).toMatchObject({
       status: 'Settled',
       settlement_tx_hash: TX,
       client_payout_stroops: 100_000_000,
       freelancer_payout_stroops: 0,
     });
-    expect(updates.at(-1).status).not.toBe('Refunded');
   });
 
   it('accepts a split only with the live offer nonce and amounts', async () => {
@@ -387,6 +557,7 @@ describe('TaskContext routes each task to its own escrow contract', () => {
     await setupMocks();
     const ref = await mountTasks([task]);
     await expect(ref.current.acceptV2Settlement(task.id, null)).rejects.toThrow(/couldn't read the current split offer/);
+    chainCopy = { status: 'Settled', settlement_tx_hash: TX, client_payout_stroops: 40_000_000, freelancer_payout_stroops: 60_000_000 };
 
     const live = { proposalNonce: 2, proposalClientStroops: 40_000_000n, proposalFreelancerStroops: 60_000_000n };
     await act(async () => {
@@ -398,11 +569,12 @@ describe('TaskContext routes each task to its own escrow contract', () => {
       expectedClientStroops: 40_000_000n,
       expectedFreelancerStroops: 60_000_000n,
     }));
-    expect(updates.at(-1)).toEqual({
+    expect(updates).toEqual([]);
+    expect(ref.current.tasks[0]).toMatchObject({
       status: 'Settled',
       settlement_tx_hash: TX,
-      client_payout_stroops: '40000000',
-      freelancer_payout_stroops: '60000000',
+      client_payout_stroops: 40_000_000,
+      freelancer_payout_stroops: 60_000_000,
     });
   });
 

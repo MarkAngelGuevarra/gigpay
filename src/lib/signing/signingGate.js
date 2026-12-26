@@ -4,8 +4,8 @@ import { describeTransaction } from './describeTransaction.js';
 
 /**
  * How long a prepared transaction stays valid. Long enough to read the confirmation screen and approve in a wallet,
- * and shorter than the 5 minutes after which an unconfirmed funding is marked Failed (resolveConfirmingFunding), so a
- * late signature can never lock money for a task GigPay already gave up on.
+ * and shorter than the 5 minutes after which the copy job marks an unconfirmed funding Failed (FUNDING_EXPIRY_SECS in
+ * supabase/functions/copy-escrow-status/chainCopy.js), so a late signature can never lock money for a task GigPay already gave up on.
  */
 export const SIGNING_WINDOW_SECONDS = 240;
 // Leaves the network time to include the transaction after it is sent.

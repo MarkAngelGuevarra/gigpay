@@ -18,7 +18,6 @@ import {
   hashPayloadToBytes32,
   buildV2Deadlines,
   deriveV2ActionState,
-  findFundedV2EscrowId,
   submitV2ApproveTask,
   submitV2ProposeSettlement,
 } from '../lib/escrowV2.js';
@@ -216,20 +215,5 @@ describe('Sprint 2 D3.1 — Escrow v2 pure-ESM adapter and dual-contract foundat
     );
     expect(captured[1].operation.body().invokeHostFunctionOp().hostFunction().invokeContract().functionName().toString())
       .toBe('propose_settlement');
-
-    const found = await findFundedV2EscrowId(
-      { clientWallet: CLIENT, freelancerWallet: FREELANCER, amount: '0.1', tokenAddress: 'CTOK' },
-      {
-        readCounter: async () => 9,
-        readTask: async (id) => (id === 9 ? {
-          client: CLIENT,
-          freelancer: FREELANCER,
-          amountStroops: 1_000_000n,
-          token: 'CTOK',
-          statusName: 'Funded',
-        } : null),
-      }
-    );
-    expect(found).toBe(9);
   });
 });

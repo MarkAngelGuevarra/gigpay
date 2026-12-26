@@ -13,9 +13,15 @@ export const formatDisputeTime = (iso) => {
 export const getDisputeMetadata = (task, viewerId) => {
   if (!task) return null;
   const raisedAt = formatDisputeTime(task.disputed_at);
+  const you = viewerId && viewerId === task.disputed_by ? ' (you)' : '';
   let raisedBy = 'not recorded';
   if (task.disputed_by && task.disputed_by === task.client_id) {
-    raisedBy = viewerId && viewerId === task.disputed_by ? 'the client (you)' : 'the client';
+    raisedBy = `the client${you}`;
+  } else if (task.disputed_by_wallet && task.disputed_by_wallet === task.client_wallet) {
+    raisedBy = 'the client';
+  } else if (task.disputed_by_wallet && task.disputed_by_wallet === task.freelancer_wallet) {
+    // Known from the wallet even when the pause was raised outside GigPay, with no account involved.
+    raisedBy = `the freelancer${you}`;
   } else if (task.disputed_by) {
     raisedBy = `account …${String(task.disputed_by).slice(-6)}`;
   }
@@ -27,6 +33,9 @@ export const getDisputeMetadata = (task, viewerId) => {
     : null;
   return {
     reason: task.dispute_reason || null,
+    // A v2 pause always comes from Stellar, which stores only the reason's fingerprint. Without the text, it was
+    // raised outside GigPay or never saved here.
+    reasonText: task.dispute_reason || (task.disputed_by_wallet ? "the reason wasn't written in GigPay" : 'reason not recorded'),
     raisedAt,
     raisedBy,
     resolvedAt,

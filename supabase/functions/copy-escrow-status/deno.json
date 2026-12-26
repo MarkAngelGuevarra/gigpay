@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "@stellar/stellar-sdk/base": "npm:@stellar/stellar-sdk@16.4.1/base",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.110.0",
+    "@supabase/supabase-js/cors": "npm:@supabase/supabase-js@2.110.0/cors"
+  }
+}
