@@ -108,8 +108,31 @@ export const isDisputeActive = (task) => {
   return task.status === 'Disputed';
 };
 
+/**
+ * The stage an Escrow v1 task is in. The v1 contract only knows "released or not", so accepting, submitting work
+ * and pausing were always notes saved by the app; the stage is worked out from those notes. Finished, failed and
+ * confirming tasks keep their saved status, because only Stellar decides those.
+ */
+export const v1Stage = (task) => {
+  const rank = STATUS_RANK[task?.status] || 0;
+  if (rank < 1 || rank >= 3) return task?.status;
+  if (isDisputeActive(task)) return 'Disputed';
+  if (hasDeliverableProof(task) || task.status === 'Under Review') return 'Under Review';
+  return task.freelancer_id || rank > 1 ? 'In Progress' : 'Available';
+};
+
+const chainLedger = (task) => Number(task?.chain_ledger) || 0;
+
 /** Merges two copies of the same task (current = what this device has, incoming = the update). */
 export const mergeTaskRecords = (current, incoming) => {
+  // Both were copied from Stellar, at different ledgers: the later one is the truth, whatever the stages are.
+  if (chainLedger(current) !== chainLedger(incoming)) {
+    const [older, newer] = chainLedger(current) < chainLedger(incoming) ? [current, incoming] : [incoming, current];
+    const winner = { ...older, ...newer };
+    for (const field of WRITE_ONCE_FIELDS) winner[field] = winner[field] || older?.[field] || null;
+    return winner;
+  }
+
   const currentRank = STATUS_RANK[current?.status] || 0;
   const incomingRank = STATUS_RANK[incoming?.status] || 0;
 

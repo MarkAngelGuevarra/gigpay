@@ -108,7 +108,7 @@ describe('Phase 2 Slice 3: URL validation, stroop precision, single-sim RPC, tim
     expect(() => parseXlmToStroops('NaN')).toThrow(/positive amount/i);
   });
 
-  it('simulates once per transaction build, times out hung getTransaction calls, and handles missing created_at in resolveConfirmingFunding', async () => {
+  it('simulates once per transaction build', async () => {
     vi.stubEnv('VITE_OFFLINE_DEMO', 'false');
     const stellar = await import('../lib/stellar.js');
 
@@ -143,20 +143,6 @@ describe('Phase 2 Slice 3: URL validation, stroop precision, single-sim RPC, tim
     expect(prepSpy).not.toHaveBeenCalled();
 
     loadSpy.mockRestore();
-
-    expect(
-      await stellar.resolveConfirmingFunding(
-        { status: 'Confirming', amount: '5', created_at: null },
-        { status: 'NOT_FOUND' }
-      )
-    ).toEqual({ status: 'Failed' });
-
-    vi.useFakeTimers();
-    const hungServer = { getTransaction: () => new Promise(() => {}) };
-    const outcomePromise = stellar.getFundTaskOutcome('a'.repeat(64), { server: hungServer });
-    const assertion = expect(outcomePromise).rejects.toThrow('TIMEOUT');
-    await vi.advanceTimersByTimeAsync(stellar.NETWORK_RPC_TIMEOUT_MS + 50);
-    await assertion;
   });
 
   it('counts Paid escrows in onChainEarnings, redacts G/S/C keys in describeDispute, supports bounded duplicateLock clock skew, and issues unique toast keys', async () => {

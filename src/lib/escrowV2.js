@@ -496,55 +496,6 @@ export const getV2Task = async (onChainTaskId, opts = {}) => {
   return res ? normalizeV2Task(res.retval) : null;
 };
 
-export const V2_RECOVERY_SCAN_LIMIT = 100;
-export const V2_RECOVERY_SCAN_BATCH = 10;
-
-/**
- * Reverse-scans from get_task_counter() down at most maxScan (default 100) for Confirming recovery,
- * reading batchSize tasks at a time. Returns an ID only when exactly one Funded escrow matches.
- */
-export const findFundedV2EscrowId = async (
-  { clientWallet, freelancerWallet, amount, tokenAddress = NATIVE_SAC_CONTRACT_ID },
-  {
-    readCounter = getV2TaskCounter,
-    readTask = getV2Task,
-    maxScan = V2_RECOVERY_SCAN_LIMIT,
-    batchSize = V2_RECOVERY_SCAN_BATCH,
-  } = {}
-) => {
-  let stroops = null;
-  try {
-    stroops = parseXlmToStroops(amount);
-  } catch {
-    stroops = null;
-  }
-  if (!clientWallet || !freelancerWallet || stroops === null) return null;
-  const counter = Number(await readCounter());
-  if (!Number.isInteger(counter) || counter <= 0) return null;
-  const floor = Math.max(1, counter - Math.max(1, Math.floor(maxScan)) + 1);
-  const step = Math.max(1, Math.floor(batchSize));
-  const matches = [];
-  for (let top = counter; top >= floor; top -= step) {
-    const ids = [];
-    for (let id = top; id >= Math.max(floor, top - step + 1); id--) ids.push(id);
-    const tasks = await Promise.all(ids.map((id) => readTask(id)));
-    tasks.forEach((t, i) => {
-      if (
-        t &&
-        t.client === clientWallet &&
-        t.freelancer === freelancerWallet &&
-        t.amountStroops === stroops &&
-        t.token === tokenAddress &&
-        t.statusName === 'Funded'
-      ) {
-        matches.push(ids[i]);
-      }
-    });
-    if (matches.length > 1) return null;
-  }
-  return matches.length === 1 ? matches[0] : null;
-};
-
 /** Computes clock-skew-safe v2 deadline parameters from user preset windows. */
 export const buildV2Deadlines = ({
   acceptWindowSecs = V2_DEFAULT_WINDOWS.ACCEPT_SECS,
@@ -703,10 +654,11 @@ const invokeTaskAction = async ({
   scArgs,
   contractId = V2_ESCROW_CONTRACT_ID,
   offlineDemo = false,
+  onSigned = null,
   execute = signAndSubmitSorobanOperation,
 }) => {
   const operation = isV2SimulationOnly(offlineDemo) ? null : new StellarSdk.Contract(contractId).call(method, ...scArgs);
-  return execute({ signerAddress, operation, offlineDemo });
+  return execute({ signerAddress, operation, offlineDemo, onSigned });
 };
 
 export const submitV2CancelTask = async ({ clientAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
@@ -721,7 +673,7 @@ export const submitV2CancelTask = async ({ clientAddress, taskId, contractId = V
   });
 };
 
-export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false }, deps = {}) => {
+export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId = V2_ESCROW_CONTRACT_ID, offlineDemo = false, onSigned = null }, deps = {}) => {
   const id = resolveV2TaskId(taskId, offlineDemo);
   return invokeTaskAction({
     method: 'accept_task',
@@ -729,6 +681,7 @@ export const submitV2AcceptTask = async ({ freelancerAddress, taskId, contractId
     scArgs: [StellarSdk.nativeToScVal(id, { type: 'u64' })],
     contractId,
     offlineDemo,
+    onSigned,
     ...deps,
   });
 };

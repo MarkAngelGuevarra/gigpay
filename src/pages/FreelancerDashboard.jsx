@@ -658,7 +658,7 @@ const FreelancerDashboard = () => {
                   {isDisputed && (
                     <div className="rounded-xl border border-[var(--signal-danger-border)] bg-[var(--signal-danger-bg)] p-3.5 text-[13px]">
                       <div className="font-semibold text-[var(--signal-danger)]">
-                        {isV2 ? 'Paused on Stellar' : 'Release paused (app-level)'}: {task.dispute_reason || 'reason not recorded'}
+                        {isV2 ? 'Paused on Stellar' : 'Release paused (app-level)'}: {dispute.reasonText}
                       </div>
                       <div data-testid="dispute-metadata" className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
                         <strong>Disputed:</strong> {dispute.raisedAt || 'time not recorded'} by {dispute.raisedBy}
