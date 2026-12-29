@@ -53,15 +53,13 @@ DECLARE
   w_free   CONSTANT text := 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
   t_id uuid;
   t_null_client uuid;
-  t_v2 uuid;
-  t_v2_cancel uuid;
   v2_contract CONSTANT text := 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
   w_arb    CONSTANT text := 'GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
   row_cnt int;
   cur_status text;
   blocked boolean;
 BEGIN
-  -- 0. Anonymous role cannot insert tasks or read private pool table
+  -- 0. Anonymous role cannot insert tasks, and cannot read tasks or profiles
   SET LOCAL ROLE anon;
   blocked := false;
   BEGIN
@@ -70,6 +68,17 @@ BEGIN
     blocked := true;
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'Anonymous role inserted into tasks'; END IF;
+
+  -- PRIVACY.md: people who aren't signed in can't read tasks or profiles
+  FOREACH cur_status IN ARRAY ARRAY['tasks', 'profiles'] LOOP
+    blocked := false;
+    BEGIN
+      EXECUTE format('SELECT id FROM public.%I LIMIT 1', cur_status);
+    EXCEPTION WHEN insufficient_privilege THEN
+      blocked := true;
+    END;
+    IF NOT blocked THEN RAISE EXCEPTION 'A visitor could read public.%', cur_status; END IF;
+  END LOOP;
 
   SET LOCAL ROLE authenticated;
 
@@ -111,21 +120,12 @@ BEGIN
     blocked := false;
     BEGIN
       INSERT INTO public.tasks (title, amount, status, client_id)
-      VALUES ('Bad Amount', cur_status::numeric, 'Available', c1);
+      VALUES ('Bad Amount', cur_status::numeric, 'Confirming', c1);
     EXCEPTION WHEN check_violation THEN
       blocked := true;
     END;
     IF NOT blocked THEN RAISE EXCEPTION 'Bad amount % insert should fail check constraint', cur_status; END IF;
   END LOOP;
-
-  blocked := false;
-  BEGIN
-    INSERT INTO public.tasks (title, amount, status, client_id, explorer_url)
-    VALUES ('Bad Explorer', 5, 'Available', c1, 'http://evil.example/tx/1');
-  EXCEPTION WHEN check_violation THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'Non-HTTPS external explorer_url should fail check constraint'; END IF;
 
   blocked := false;
   BEGIN
@@ -135,9 +135,10 @@ BEGIN
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'Invalid initial status should be blocked by insert guard'; END IF;
 
-  -- Verify underlying tasks_status_valid CHECK constraint directly (when auth.uid() is NULL / service role)
+  -- The CHECK constraints below the triggers, tested with the triggers off
   RESET ROLE;
   PERFORM set_config('request.jwt.claims', '', true);
+  ALTER TABLE public.tasks DISABLE TRIGGER USER;
   blocked := false;
   BEGIN
     INSERT INTO public.tasks (title, amount, status) VALUES ('Bad Status Constraint', 5, 'HackedStatus');
@@ -145,13 +146,21 @@ BEGIN
     blocked := true;
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'Invalid status insert should fail tasks_status_valid check constraint'; END IF;
+  blocked := false;
+  BEGIN
+    INSERT INTO public.tasks (title, amount, status, explorer_url) VALUES ('Bad Explorer', 5, 'Available', 'http://evil.example/tx/1');
+  EXCEPTION WHEN check_violation THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'Non-HTTPS external explorer_url should fail check constraint'; END IF;
+  ALTER TABLE public.tasks ENABLE TRIGGER USER;
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
 
   blocked := false;
   BEGIN
     INSERT INTO public.tasks (title, amount, status, client_id, client_wallet, freelancer_wallet)
-    VALUES ('Self Dealing', 5, 'Available', c1, w_client, w_client);
+    VALUES ('Self Dealing', 5, 'Confirming', c1, w_client, w_client);
   EXCEPTION WHEN SQLSTATE '42501' THEN
     blocked := true;
   END;
@@ -165,12 +174,22 @@ BEGIN
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'Pre-completed insert should fail'; END IF;
 
-  -- Valid client insert as Confirming -> promote to Available
-  INSERT INTO public.tasks (title, amount, status, client_id, client_wallet, freelancer_wallet, tx_hash, on_chain_task_id)
-  VALUES ('Verified Task', 5, 'Confirming', c1, w_client, w_free, repeat('a', 64), 8888)
+  -- Valid client insert as Confirming (v1). Only the copy of the blockchain opens it.
+  INSERT INTO public.tasks (title, amount, status, client_id, client_wallet, freelancer_wallet, tx_hash)
+  VALUES ('Verified Task', 5, 'Confirming', c1, w_client, w_free, repeat('a', 64))
   RETURNING id INTO t_id;
 
-  UPDATE public.tasks SET status = 'Available' WHERE id = t_id;
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks SET status = 'Available' WHERE id = t_id;
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'The client opened a payment without the blockchain copy'; END IF;
+
+  SET LOCAL ROLE service_role;
+  PERFORM public.apply_chain_copy(t_id, 100, '{"status":"Available","on_chain_task_id":8888}');
+  SET LOCAL ROLE authenticated;
 
   -- Client cannot assign freelancer_id on an Available task (would wedge escrow)
   blocked := false;
@@ -303,7 +322,19 @@ BEGIN
   IF NOT blocked THEN RAISE EXCEPTION 'Resolution before disputed_at must fail'; END IF;
 
   UPDATE public.tasks SET status = 'Under Review', dispute_resolved_at = now() WHERE id = t_id;
-  UPDATE public.tasks SET status = 'Completed', release_tx_hash = repeat('b', 64), completed_at = now() WHERE id = t_id;
+
+  -- The release is saved by the copy, never by the client, with or without a transaction link
+  blocked := false;
+  BEGIN
+    UPDATE public.tasks SET status = 'Completed', release_tx_hash = repeat('b', 64), completed_at = now() WHERE id = t_id;
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'The client marked a payment as released'; END IF;
+
+  SET LOCAL ROLE service_role;
+  PERFORM public.apply_chain_copy(t_id, 101, jsonb_build_object('status', 'Completed', 'release_tx_hash', repeat('b', 64), 'completed_at', now()));
+  SET LOCAL ROLE authenticated;
 
   -- Completed task cannot be downgraded or have metadata mutated
   blocked := false;
@@ -339,9 +370,11 @@ BEGIN
   -- Nullable client_id legacy row: freelancer cannot overwrite completed proof when client_id is NULL
   RESET ROLE;
   PERFORM set_config('request.jwt.claims', '', true);
+  ALTER TABLE public.tasks DISABLE TRIGGER USER;
   INSERT INTO public.tasks (title, amount, status, client_id, freelancer_id, proof_attached, github_pr_url)
   VALUES ('Legacy Null Client', 3, 'Completed', NULL, f1, true, 'https://github.com/gigpay/demo/pull/2')
   RETURNING id INTO t_null_client;
+  ALTER TABLE public.tasks ENABLE TRIGGER USER;
 
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', f1::text, 'role', 'authenticated')::text, true);
@@ -360,7 +393,7 @@ BEGIN
   blocked := false;
   BEGIN
     INSERT INTO public.tasks (title, amount, status, client_id, contract_id)
-    VALUES ('Fake Contract', 5, 'Available', c1, 'CA3KPJIZIW5NOU52NX46WBG4EXGKISB3U4YXQSV37M65HZAY27U35DDM');
+    VALUES ('Fake Contract', 5, 'Confirming', c1, 'CA3KPJIZIW5NOU52NX46WBG4EXGKISB3U4YXQSV37M65HZAY27U35DDM');
   EXCEPTION WHEN check_violation THEN
     blocked := true;
   END;
@@ -375,95 +408,6 @@ BEGIN
     blocked := true;
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'arbitrator_wallet insert should be blocked during the pilot'; END IF;
-
-  -- v2 cancel: Available -> Refunded needs a 64-hex refund_tx_hash
-  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash, on_chain_task_id)
-  VALUES ('V2 Cancel', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('c', 64), 990001)
-  RETURNING id INTO t_v2_cancel;
-  UPDATE public.tasks SET status = 'Available' WHERE id = t_v2_cancel;
-
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks SET status = 'Refunded' WHERE id = t_v2_cancel;
-  EXCEPTION WHEN SQLSTATE '42501' THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'v2 Refunded without refund_tx_hash should be blocked'; END IF;
-
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks SET status = 'Refunded', refund_tx_hash = 'not-a-hash' WHERE id = t_v2_cancel;
-  EXCEPTION WHEN SQLSTATE '42501' OR check_violation THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'v2 Refunded with malformed refund_tx_hash should be blocked'; END IF;
-
-  UPDATE public.tasks SET status = 'Refunded', refund_tx_hash = repeat('d', 64) WHERE id = t_v2_cancel;
-
-  -- v2 settlement: Settled needs settlement_tx_hash and an exact, non-negative split (5 XLM = 50000000 stroops)
-  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash, on_chain_task_id)
-  VALUES ('V2 Settle', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('e', 64), 990002)
-  RETURNING id INTO t_v2;
-  UPDATE public.tasks SET status = 'Available' WHERE id = t_v2;
-
-  PERFORM set_config('request.jwt.claims', json_build_object('sub', f1::text, 'role', 'authenticated')::text, true);
-  UPDATE public.tasks SET freelancer_id = f1, status = 'In Progress' WHERE id = t_v2;
-
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks SET status = 'Settled', client_payout_stroops = 50000000, freelancer_payout_stroops = 0 WHERE id = t_v2;
-  EXCEPTION WHEN SQLSTATE '42501' THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled without settlement_tx_hash should be blocked'; END IF;
-
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks
-    SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = 0, freelancer_payout_stroops = 500000000
-    WHERE id = t_v2;
-  EXCEPTION WHEN SQLSTATE '42501' THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled with inflated payout split should be blocked'; END IF;
-
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks
-    SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = 50000000, freelancer_payout_stroops = NULL
-    WHERE id = t_v2;
-  EXCEPTION WHEN SQLSTATE '42501' THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled with a missing payout side should be blocked'; END IF;
-
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks
-    SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = -1, freelancer_payout_stroops = 50000001
-    WHERE id = t_v2;
-  EXCEPTION WHEN SQLSTATE '42501' OR check_violation THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'v2 Settled with a negative payout should be blocked'; END IF;
-
-  -- Valid freelancer refund settlement (client gets everything)
-  UPDATE public.tasks
-  SET status = 'Settled', settlement_tx_hash = repeat('f', 64), client_payout_stroops = 50000000, freelancer_payout_stroops = 0
-  WHERE id = t_v2;
-  SELECT status INTO cur_status FROM public.tasks WHERE id = t_v2;
-  IF cur_status <> 'Settled' THEN RAISE EXCEPTION 'Expected valid v2 settlement to be Settled, got %', cur_status; END IF;
-
-  -- After settlement the claimed side may be zeroed, never made negative
-  PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
-  UPDATE public.tasks SET client_payout_stroops = 0 WHERE id = t_v2;
-  blocked := false;
-  BEGIN
-    UPDATE public.tasks SET client_payout_stroops = -5 WHERE id = t_v2;
-  EXCEPTION WHEN SQLSTATE '42501' OR check_violation THEN
-    blocked := true;
-  END;
-  IF NOT blocked THEN RAISE EXCEPTION 'Settled payout must never go negative'; END IF;
 END $$;
 
 -- 7. Sprint 2 D3 (c), part 1: the copy job's database functions (20261226010000_copy_status_from_chain.sql)
@@ -485,14 +429,9 @@ DECLARE
 BEGIN
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
-  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash, chain_ledger)
-  VALUES ('Copied', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('1', 64), 999999999)
+  INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash)
+  VALUES ('Copied', 5, 'Confirming', c1, v2_contract, w_client, w_free, repeat('1', 64))
   RETURNING id INTO t_id;
-
-  -- A signed-in user can't mark a payment as already copied, which would make the job skip it
-  UPDATE public.tasks SET chain_ledger = 999999999 WHERE id = t_id;
-  SELECT * INTO saved FROM public.tasks WHERE id = t_id;
-  IF saved.chain_ledger IS NOT NULL THEN RAISE EXCEPTION 'A user could set chain_ledger to %', saved.chain_ledger; END IF;
 
   -- One funding transaction belongs to one task only
   blocked := false;
@@ -563,9 +502,13 @@ BEGIN
 
   -- An accept is registered to one freelancer account before it is sent: never the client's, and never taken over
   IF public.register_accept(t_id, repeat('4', 64), c1) THEN RAISE EXCEPTION 'A client account registered an accept'; END IF;
+  RESET ROLE;
+  ALTER TABLE public.tasks DISABLE TRIGGER USER;
   UPDATE public.tasks SET client_id = f2 WHERE id = t_id;
   IF public.register_accept(t_id, repeat('4', 64), f2) THEN RAISE EXCEPTION 'The payment''s own client registered its accept'; END IF;
   UPDATE public.tasks SET client_id = c1 WHERE id = t_id;
+  ALTER TABLE public.tasks ENABLE TRIGGER USER;
+  SET LOCAL ROLE service_role;
   IF NOT public.register_accept(t_id, repeat('4', 64), f1) THEN RAISE EXCEPTION 'The freelancer could not register'; END IF;
   IF NOT public.register_accept(t_id, repeat('4', 64), f1) THEN RAISE EXCEPTION 'Asking twice was refused'; END IF;
   IF public.register_accept(t_id, repeat('4', 64), f2) THEN RAISE EXCEPTION 'A second account took over a registered accept'; END IF;
@@ -602,7 +545,11 @@ BEGIN
   IF saved.status <> 'Disputed' OR saved.disputed_by_wallet <> w_free THEN RAISE EXCEPTION 'The outside dispute was not saved'; END IF;
 
   -- A run that read the row before the reason was saved can't erase it; a text that isn't the one on Stellar is cleared
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', f1::text, 'role', 'authenticated')::text, true);
   UPDATE public.tasks SET dispute_reason = 'Wrong file' WHERE id = t_id;
+  SET LOCAL ROLE service_role;
+  PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', true);
   saved := public.apply_chain_copy(t_id, 121, jsonb_build_object('dispute_reason', null, 'dispute_reason_hash', encode(sha256('Wrong file'), 'hex')));
   IF saved.dispute_reason IS DISTINCT FROM 'Wrong file' THEN RAISE EXCEPTION 'A late run erased the dispute reason'; END IF;
   saved := public.apply_chain_copy(t_id, 122, jsonb_build_object('dispute_reason', null, 'dispute_reason_hash', repeat('8', 64)));
@@ -642,6 +589,279 @@ BEGIN
   IF public.chain_copy_start(45) THEN RAISE EXCEPTION 'Two runs started at once'; END IF;
 END $$;
 
+-- 8. Sprint 2 D3 (c), part 2: only the copy of the blockchain can change a payment's status
+-- (20261229010000_lock_status_to_chain_copy.sql). Collects every failure, so one run shows all of them.
+DO $$
+DECLARE
+  c1 CONSTANT uuid := '00000000-0000-4000-a000-000000000001';
+  f1 CONSTANT uuid := '00000000-0000-4000-a000-000000000002';
+  f2 CONSTANT uuid := '00000000-0000-4000-a000-000000000003';
+  w_client CONSTANT text := 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+  w_free   CONSTANT text := 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+  w_other  CONSTANT text := 'GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+  v1_contract CONSTANT text := 'CAUU2O5Z3XPYEXPS4RNHSEEROBCF3BNUFLFL5XRCPAISV3B56SOB7RD3';
+  v2_contract CONSTANT text := 'CATD5OZDEHMPZE77ZPYEAL37ZVKO3HTIZ66NSBTS4AQZF5EHJC5UEUPB';
+  v2_open uuid;
+  v2_active uuid;
+  v2_paused uuid;
+  v2_done uuid;
+  v2_refunded uuid;
+  v2_settled uuid;
+  v1_confirming uuid;
+  v1_open uuid;
+  v1_active uuid;
+  v1_paused uuid;
+  v1_done uuid;
+  -- Every field that comes from Stellar, or that says whose payment it is
+  locked CONSTANT text[] := ARRAY[
+    'on_chain_task_id = 770099', format('tx_hash = %L', repeat('8', 64)), format('client_wallet = %L', w_other),
+    format('freelancer_wallet = %L', w_other), format('arbitrator_wallet = %L', w_other),
+    'explorer_url = ''https://stellar.expert/explorer/testnet/tx/1''', 'accept_deadline = now() + interval ''9 days''',
+    'delivery_deadline = now() + interval ''9 days''', 'review_window_secs = 1', 'review_deadline = now()',
+    format('proof_hash = %L', repeat('8', 64)), format('disputed_by_wallet = %L', w_other),
+    format('dispute_reason_hash = %L', repeat('8', 64)), format('release_tx_hash = %L', repeat('8', 64)),
+    format('refund_tx_hash = %L', repeat('8', 64)), format('settlement_tx_hash = %L', repeat('8', 64)),
+    'completed_at = now()', 'client_payout_stroops = 1', 'freelancer_payout_stroops = 1', 'proposal_nonce = 1',
+    'chain_ledger = 999999999', 'amount = 1', 'created_at = now() - interval ''9 days''',
+    format('freelancer_id = %L', f2), format('client_id = %L', f2), 'status = ''Completed''', 'status = ''Paid''',
+    'status = ''Refunded''', 'status = ''Settled''', 'status = ''Available''', 'status = ''Confirming''', 'status = ''Failed'''
+  ];
+  v2_only CONSTANT text[] := ARRAY[
+    'status = ''Under Review''', 'status = ''Disputed''', 'proof_attached = true', 'submitted_at = now()',
+    'disputed_at = now()', format('disputed_by = %L', c1), 'dispute_resolved_at = now()',
+    format('contract_id = %L', v1_contract), format('status = ''Completed'', release_tx_hash = %L', repeat('8', 64)),
+    format('status = ''Settled'', settlement_tx_hash = %L, client_payout_stroops = 50000000, freelancer_payout_stroops = 0', repeat('8', 64))
+  ];
+  resume CONSTANT text := 'status = ''In Progress'', dispute_resolved_at = now() + interval ''1 minute''';
+  own_words CONSTANT text := 'github_pr_url = ''https://github.com/gigpay/demo/pull/3'', doc_url = ''https://example.com/doc'', loom_url = ''https://example.com/video'', submission_notes = ''My notes''';
+  failures text[] := '{}';
+  attempt record;
+  row_cnt int;
+  told text;
+  other_error text;
+  n int;
+BEGIN
+  -- Payments made the real way: the client adds them, the copy opens them, and a registered accept attaches the freelancer
+  FOR n IN 1..11 LOOP
+    DECLARE
+      new_id uuid;
+      is_v1 boolean := n > 6;
+      hash text := lpad(to_hex(n), 64, 'c');
+      accept_hash text := lpad(to_hex(n), 64, 'd');
+    BEGIN
+      SET LOCAL ROLE authenticated;
+      PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
+      INSERT INTO public.tasks (title, amount, status, client_id, contract_id, client_wallet, freelancer_wallet, tx_hash)
+      VALUES ('Lock ' || n, 5, 'Confirming', c1, CASE WHEN is_v1 THEN v1_contract ELSE v2_contract END, w_client, w_free, hash)
+      RETURNING id INTO new_id;
+
+      SET LOCAL ROLE service_role;
+      PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', true);
+      IF n <> 7 THEN
+        PERFORM public.apply_chain_copy(new_id, 10, jsonb_build_object('status', 'Available', 'on_chain_task_id', 770000 + n));
+      END IF;
+      IF n BETWEEN 2 AND 6 THEN
+        PERFORM public.register_accept(new_id, accept_hash, f1);
+        PERFORM public.apply_chain_copy(new_id, 11, '{"status":"In Progress"}');
+        PERFORM public.link_accepted_freelancer(new_id, accept_hash, now());
+      ELSIF n >= 9 THEN
+        SET LOCAL ROLE authenticated;
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', f1::text, 'role', 'authenticated')::text, true);
+        UPDATE public.tasks SET freelancer_id = f1, status = 'In Progress' WHERE id = new_id;
+        SET LOCAL ROLE service_role;
+        PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', true);
+      END IF;
+
+      CASE n
+        WHEN 1 THEN v2_open := new_id;
+        WHEN 2 THEN v2_active := new_id;
+        WHEN 3 THEN v2_paused := new_id;
+          PERFORM public.apply_chain_copy(new_id, 12, jsonb_build_object('status', 'Disputed', 'disputed_at', now(), 'disputed_by', c1, 'disputed_by_wallet', w_client));
+        WHEN 4 THEN v2_done := new_id;
+          PERFORM public.apply_chain_copy(new_id, 12, '{"status":"Completed"}');
+        WHEN 5 THEN v2_refunded := new_id;
+          PERFORM public.apply_chain_copy(new_id, 12, '{"status":"Refunded"}');
+        WHEN 6 THEN v2_settled := new_id;
+          PERFORM public.apply_chain_copy(new_id, 12, '{"status":"Settled","client_payout_stroops":50000000,"freelancer_payout_stroops":0}');
+        WHEN 7 THEN v1_confirming := new_id;
+        WHEN 8 THEN v1_open := new_id;
+        WHEN 9 THEN v1_active := new_id;
+        WHEN 10 THEN v1_paused := new_id;
+          SET LOCAL ROLE authenticated;
+          PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
+          UPDATE public.tasks SET status = 'Disputed', dispute_reason = 'Check this', disputed_at = now(), disputed_by = c1::text WHERE id = new_id;
+        WHEN 11 THEN v1_done := new_id;
+          PERFORM public.apply_chain_copy(new_id, 12, '{"status":"Completed"}');
+      END CASE;
+    END;
+  END LOOP;
+
+  CREATE TEMP TABLE attempts (ord serial, who text, payment uuid, change text, allowed boolean) ON COMMIT DROP;
+
+  -- Refused, for the client, the freelancer, the server key and the dashboard login
+  INSERT INTO attempts (who, payment, change, allowed)
+    SELECT w, p, l, false
+      FROM unnest(ARRAY['client', 'freelancer', 'service_role', 'postgres']) w,
+           unnest(ARRAY[v2_active, v1_active]) p, unnest(locked) l
+     UNION ALL
+    SELECT w, v2_active, l, false
+      FROM unnest(ARRAY['client', 'freelancer', 'service_role', 'postgres']) w, unnest(v2_only) l
+     UNION ALL -- a pause, on either contract: v2 resumes on Stellar, v1 only by the client who paused
+    SELECT w, p, l, false
+      FROM (VALUES ('client', v2_paused), ('freelancer', v2_paused), ('service_role', v2_paused), ('postgres', v2_paused),
+                   ('freelancer', v1_paused), ('service_role', v1_paused), ('postgres', v1_paused)) x (w, p),
+           unnest(ARRAY[resume, 'dispute_resolved_at = now()', 'disputed_at = null', 'status = ''Completed''']) l
+     UNION ALL -- the pause note itself, on v1
+    SELECT w, v1_active, 'status = ''Disputed'', disputed_at = now()', false
+      FROM unnest(ARRAY['freelancer', 'service_role', 'postgres']) w
+     UNION ALL -- opening a payment, or taking back one that ended
+    SELECT w, p, 'status = ''Available''', false
+      FROM unnest(ARRAY['client', 'service_role', 'postgres']) w, unnest(ARRAY[v1_confirming, v2_done, v2_refunded, v2_settled, v1_done]) p
+     UNION ALL -- nothing changes on a payment that was refunded or split
+    SELECT w, p, l, false
+      FROM (VALUES ('client', 'title = ''x'''), ('client', 'dispute_reason = ''x'''), ('client', 'client_payout_stroops = 0'),
+                   ('freelancer', own_words), ('freelancer', 'freelancer_payout_stroops = 5')) x (w, l),
+           unnest(ARRAY[v2_refunded, v2_settled]) p
+     UNION ALL -- attaching yourself to a v2 payment, and somebody else's v1 payment
+    SELECT 'other freelancer', v2_open, l, false
+      FROM unnest(ARRAY[format('freelancer_id = %L, status = ''In Progress''', f2), format('freelancer_id = %L', f2), own_words]) l
+     UNION ALL
+    VALUES ('other freelancer', v1_open, format('freelancer_id = %L, status = ''In Progress''', f1), false),
+           ('client', v1_open, format('freelancer_id = %L, status = ''In Progress''', f1), false),
+           ('client', v2_active, own_words, false),
+           ('client', v1_active, own_words, false),
+           ('freelancer', v2_active, 'title = ''x''', false),
+           ('client', v2_done, 'dispute_reason = ''x''', false),
+           ('freelancer', v2_done, 'dispute_reason = ''x''', false),
+           ('service_role', v2_paused, 'dispute_reason = ''Our own words''', false),
+           ('postgres', v2_active, 'submission_notes = ''Our own words''', false);
+
+  -- Still allowed. These run after the refusals and in this order.
+  INSERT INTO attempts (who, payment, change, allowed) VALUES
+    ('freelancer', v2_active, own_words, true),
+    ('client', v2_active, 'title = ''Clearer title''', true),
+    ('client', v2_paused, 'dispute_reason = ''Wrong file''', true),
+    ('freelancer', v2_paused, 'dispute_reason = ''My side''', true),
+    ('freelancer', v2_done, own_words, true),
+    ('other freelancer', v1_open, format('freelancer_id = %L, status = ''In Progress''', f2), true),
+    ('client', v1_paused, resume, true),
+    ('client', v1_active, 'status = ''Disputed'', dispute_reason = ''Check this'', disputed_at = now()', true),
+    ('client', v1_active, resume, true),
+    ('freelancer', v1_active, own_words || ', status = ''Under Review'', submitted_at = now(), proof_attached = true', true),
+    ('freelancer', v1_done, own_words || ', submitted_at = now(), proof_attached = true, status = ''Under Review''', true),
+    ('freelancer', v1_done, own_words || ' || ''!''', false),
+    -- A data request: our team empties what names or describes a person
+    ('service_role', v2_active, 'title = ''Removed'', client_id = null, freelancer_id = null, github_pr_url = null, doc_url = null, loom_url = null, submission_notes = null', true),
+    ('postgres', v2_paused, 'dispute_reason = null, client_id = null', true);
+
+  FOR attempt IN SELECT * FROM attempts ORDER BY ord LOOP
+    IF attempt.who IN ('service_role', 'postgres') THEN
+      EXECUTE format('SET LOCAL ROLE %I', attempt.who);
+      PERFORM set_config('request.jwt.claims', CASE attempt.who WHEN 'service_role' THEN '{"role":"service_role"}' ELSE '' END, true);
+    ELSE
+      SET LOCAL ROLE authenticated;
+      PERFORM set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub',
+        CASE attempt.who WHEN 'client' THEN c1 WHEN 'freelancer' THEN f1 ELSE f2 END)::text, true);
+    END IF;
+
+    told := null;
+    other_error := null;
+    row_cnt := 0;
+    BEGIN
+      EXECUTE format('UPDATE public.tasks SET %s WHERE id = %L', attempt.change, attempt.payment);
+      GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    EXCEPTION
+      WHEN insufficient_privilege THEN told := SQLERRM;
+      WHEN OTHERS THEN other_error := SQLERRM;
+    END;
+    RESET ROLE;
+
+    IF attempt.allowed AND row_cnt <> 1 THEN
+      failures := failures || format('%s should be able to set %s: %s', attempt.who, attempt.change, coalesce(told, other_error, 'no row matched'));
+    ELSIF NOT attempt.allowed AND told IS NULL THEN
+      failures := failures || format('%s could set %s (%s)', attempt.who, attempt.change, coalesce(other_error, row_cnt || ' rows'));
+    END IF;
+  END LOOP;
+
+  IF (SELECT status FROM public.tasks WHERE id = v1_done) <> 'Completed' THEN
+    failures := failures || 'Late work reopened a released payment'::text;
+  END IF;
+
+  -- A new payment starts as Confirming with nothing filled in from Stellar, whoever adds it
+  FOR attempt IN
+    SELECT w.who, x.cols, x.vals
+      FROM unnest(ARRAY['client', 'service_role', 'postgres']) w (who),
+           (VALUES ('status', '''Available'''), ('status', '''Completed'''), ('on_chain_task_id', '770098'), ('chain_ledger', '999999999'),
+                   ('explorer_url', '''https://stellar.expert/explorer/testnet/tx/1'''), ('proof_attached', 'true'),
+                   ('release_tx_hash', format('%L', repeat('8', 64))), ('freelancer_id', format('%L', f1))) x (cols, vals)
+  LOOP
+    IF attempt.who = 'client' THEN
+      SET LOCAL ROLE authenticated;
+      PERFORM set_config('request.jwt.claims', json_build_object('sub', c1::text, 'role', 'authenticated')::text, true);
+    ELSE
+      EXECUTE format('SET LOCAL ROLE %I', attempt.who);
+      PERFORM set_config('request.jwt.claims', '', true);
+    END IF;
+    told := null;
+    BEGIN
+      IF attempt.cols = 'status' THEN
+        EXECUTE format('INSERT INTO public.tasks (title, amount, client_id, status) VALUES (''New'', 5, %L, %s)', c1, attempt.vals);
+      ELSE
+        EXECUTE format('INSERT INTO public.tasks (title, amount, client_id, status, %I) VALUES (''New'', 5, %L, ''Confirming'', %s)', attempt.cols, c1, attempt.vals);
+      END IF;
+    EXCEPTION WHEN insufficient_privilege THEN
+      told := SQLERRM;
+    END;
+    RESET ROLE;
+    IF told IS NULL THEN
+      failures := failures || format('%s could add a payment with %s = %s', attempt.who, attempt.cols, attempt.vals);
+    END IF;
+  END LOOP;
+
+  -- Signed-in users read the task list and their own profile only
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', f2::text, 'role', 'authenticated')::text, true);
+  IF NOT EXISTS (SELECT 1 FROM public.tasks WHERE id = v2_open) THEN failures := failures || 'A signed-in user can''t read the task list'::text; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = f2) THEN failures := failures || 'A user can''t read their own profile'::text; END IF;
+  IF EXISTS (SELECT 1 FROM public.profiles WHERE id <> f2) THEN failures := failures || 'A user could read another person''s profile'::text; END IF;
+  RESET ROLE;
+
+  -- Visitors have no read right, and no row rule lets them in if someone gives that right back
+  IF has_any_column_privilege('anon', 'public.tasks', 'SELECT') OR has_any_column_privilege('anon', 'public.profiles', 'SELECT') THEN
+    failures := failures || 'Visitors have a read right on tasks or profiles'::text;
+  END IF;
+  GRANT SELECT ON public.tasks, public.profiles TO anon;
+  PERFORM set_config('request.jwt.claims', '{"role": "anon"}', true);
+  SET LOCAL ROLE anon;
+  IF EXISTS (SELECT 1 FROM public.tasks) THEN failures := failures || 'A row rule lets visitors read tasks'::text; END IF;
+  IF EXISTS (SELECT 1 FROM public.profiles) THEN failures := failures || 'A row rule lets visitors read profiles'::text; END IF;
+  RESET ROLE;
+
+  -- Nobody can log in as the copy's role or switch to it, and it can do nothing else
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gigpay_chain_copy') THEN
+    failures := failures || 'The copy has no role of its own'::text;
+  ELSE
+    IF (SELECT rolcanlogin OR rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = 'gigpay_chain_copy') THEN
+      failures := failures || 'The copy''s role can log in or skip the row rules'::text;
+    END IF;
+    FOREACH told IN ARRAY ARRAY['anon', 'authenticated', 'authenticator', 'service_role', 'postgres'] LOOP
+      IF pg_has_role(told, 'gigpay_chain_copy', 'SET') OR pg_has_role(told, 'gigpay_chain_copy', 'USAGE') THEN
+        failures := failures || format('%s can act as the copy', told);
+      END IF;
+    END LOOP;
+    IF has_table_privilege('gigpay_chain_copy', 'public.tasks', 'INSERT, DELETE')
+       OR has_any_column_privilege('gigpay_chain_copy', 'public.profiles', 'SELECT, UPDATE')
+       OR has_column_privilege('gigpay_chain_copy', 'public.tasks', 'amount', 'UPDATE')
+       OR has_schema_privilege('gigpay_chain_copy', 'public', 'CREATE') THEN
+      failures := failures || 'The copy''s role has a right it doesn''t need'::text;
+    END IF;
+  END IF;
+
+  IF cardinality(failures) > 0 THEN
+    RAISE EXCEPTION E'% lock checks failed:\\n%', cardinality(failures), array_to_string(failures, E'\\n');
+  END IF;
+END $$;
+
 ROLLBACK;
 `;
 
@@ -658,4 +878,4 @@ if (!conn) {
 
 const out = runPsql(conn, GUARD_SQL);
 assert.ok(out.includes('ROLLBACK'), 'Transaction must cleanly roll back all temporary guard fixtures');
-console.log('  ✅ All profile, pool/anon RLS, check constraints, escrow insert/update, dispute, Completed-immutability, Escrow v2 hardening, and blockchain copy DB guards passed (rolled back cleanly).\n');
+console.log('  ✅ All profile, pool/anon RLS, check constraints, escrow insert/update, dispute, Completed-immutability, Escrow v2 hardening, blockchain copy and status lock DB guards passed (rolled back cleanly).\n');

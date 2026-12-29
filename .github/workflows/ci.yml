@@ -1,5 +1,6 @@
-# Runs on every push and pull request to main. Needs no secrets and never contacts Stellar or Supabase:
-# the JS and Vitest suites are offline, and the latency test blocks every request that leaves its local server.
+# Runs on every push and pull request to main. Needs no secrets and never contacts Stellar or our Supabase project:
+# the JS and Vitest suites are offline, the latency test blocks every request that leaves its local server, and the
+# database rules run on an empty Postgres started here.
 name: CI
 
 on:
@@ -61,6 +62,22 @@ jobs:
 
       - name: D1 cross-tab sync latency (p95 < 500 ms, two local tabs)
         run: npm run test:latency
+
+  database:
+    name: Database rules (Postgres 17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Start an empty Supabase database and apply every migration
+        run: npx --yes supabase@2.110.0 db start
+
+      - name: Only the blockchain copy can change a payment's status (D3)
+        run: npm run test:db
 
   contract:
     name: Soroban contract (Rust stable)
