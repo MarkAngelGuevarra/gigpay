@@ -752,7 +752,7 @@ BEGIN
     ('freelancer', v1_done, own_words || ' || ''!''', false),
     -- A data request: our team empties what names or describes a person
     ('service_role', v2_active, 'title = ''Removed'', client_id = null, freelancer_id = null, github_pr_url = null, doc_url = null, loom_url = null, submission_notes = null', true),
-    ('postgres', v2_paused, 'dispute_reason = null, client_id = null', true);
+    ('postgres', v2_paused, 'dispute_reason = null, client_id = null, disputed_by = null', true);
 
   FOR attempt IN SELECT * FROM attempts ORDER BY ord LOOP
     IF attempt.who IN ('service_role', 'postgres') THEN

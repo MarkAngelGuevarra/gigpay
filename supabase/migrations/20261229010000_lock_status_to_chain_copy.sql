@@ -115,7 +115,7 @@ begin
   -- No signed-in user: our team in the dashboard, or the server key. For a data request they may retitle a payment and
   -- empty its account links and personal text. They can't pause, resume or finish a payment.
   if uid is null then
-    allowed := array['title', 'client_id', 'freelancer_id', 'github_pr_url', 'doc_url', 'loom_url', 'submission_notes', 'dispute_reason'];
+    allowed := array['title', 'client_id', 'freelancer_id', 'disputed_by', 'github_pr_url', 'doc_url', 'loom_url', 'submission_notes', 'dispute_reason'];
     if not changed <@ allowed
        or jsonb_strip_nulls(to_jsonb(new)) ?| array_remove(changed, 'title') then
       raise exception 'GigPay: only the blockchain copy can change this payment' using errcode = '42501';
