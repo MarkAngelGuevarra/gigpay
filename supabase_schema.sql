@@ -19,7 +19,9 @@ create table if not exists public.profiles (
 
 alter table public.profiles enable row level security;
 drop policy if exists "Public profiles are viewable by everyone." on public.profiles;
-create policy "Public profiles are viewable by everyone." on public.profiles for select using (true);
+drop policy if exists "Users can view their own profile." on public.profiles;
+create policy "Users can view their own profile." on public.profiles for select to authenticated using (auth.uid() = id);
+revoke select on public.profiles from anon;
 drop policy if exists "Users can update their own profile." on public.profiles;
 create policy "Users can update their own profile." on public.profiles for update using (auth.uid() = id);
 
@@ -138,10 +140,7 @@ alter table public.tasks alter column client_id drop not null;
 alter table public.tasks enable row level security;
 
 drop policy if exists "Public can view tasks" on public.tasks;
-create policy "Public can view tasks"
-  on public.tasks for select
-  to public
-  using (true);
+revoke select on public.tasks from anon;
 
 drop policy if exists "Authenticated users can view tasks" on public.tasks;
 create policy "Authenticated users can view tasks"

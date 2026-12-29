@@ -65,7 +65,7 @@ The XLM stays locked in the contract during the dispute. Nothing is moved on-cha
 2. **Unfreeze.** The client clicks **Resolve Dispute**. The task goes back to Under Review (proof already submitted) or In Progress, and the freelancer can work on it and submit proof of work again.
 3. **Finish.** When the client is satisfied, they release the payment by typing `CONFIRM`. If not, they can raise a new dispute.
 
-There is no administrator screen. The database trigger does not restrict writes made without a signed-in user (the Supabase dashboard or service role), so a project administrator could set `dispute_resolved_at` by hand if a client cannot. This has not been needed so far. If it is ever used, it should be written down with the date and reason. Even then, only the client's wallet can release the escrow on-chain. This is the centralization risk the program flagged (THREAT-09); the proposed v2 contract would move the dispute state on-chain.
+There is no administrator screen and no manual unpause. The database refuses a direct status or dispute change, also from the Supabase dashboard or with the server key ([migration](../supabase/migrations/20261229010000_lock_status_to_chain_copy.sql), tested by `npm run test:db`). On v1 only the client who paused can resume, and only the client's wallet can release the escrow on-chain. On Escrow v2 the pause and its end happen on-chain. One limit stays: whoever holds the Supabase account or the server key could still give the copy job's function false data, and the account owner could remove these rules. That could make GigPay show a wrong status, but it can't move any money (THREAT-09).
 
 ## Limits
 

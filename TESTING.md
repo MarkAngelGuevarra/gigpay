@@ -24,7 +24,7 @@ For full repository checks (all offline unless noted):
 - `npm test`: 92 tests across 7 Node suites.
 - `npm run test:unit`: 326 Vitest unit and React Testing Library tests across 26 files.
 - `npm run lint` and `npm run typecheck`: ESLint (`0` warnings/errors) and `tsc --noEmit`.
-- `npm run test:db`: rolled-back PostgreSQL RLS, trigger, and constraint assertions against local Supabase Docker (`supabase_db_gigpay`).
+- `npm run test:db`: rolled-back PostgreSQL RLS, trigger, and constraint assertions against local Supabase Docker (`supabase_db_gigpay`), including that only the blockchain copy can change a payment's status. GitHub Actions runs it on every push.
 - `cargo test --locked` (in `contracts/gigpay_escrow`): 10 Soroban smart contract unit and authorization tests.
 
 ### Verified Assertions (9/9 Passing):
